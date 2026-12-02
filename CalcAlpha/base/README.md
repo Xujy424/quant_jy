@@ -4,16 +4,9 @@
 - run.py：历史计算主入口，支持临时参数和可选保存。
 - example.py：DataPool 动量因子示例。
 
-## 主入口
-在项目根目录运行：
-```powershell
-python -m CalcAlpha.base.run --factory my_factor:create_factor --start 2021-01-01 --end 2026-09-30
-```
-my_factor 模块中的 create_factor() 是无参工厂函数，返回已配置数据源和默认参数的 FactorBase 实例。运行结束会关闭数据源，请按连接所有权实现 close。
+## IDE
 
-临时参数：--params '{"window":60}'
-保存：--save --output-dir Z:/stock/factor_pool --output-name momentum_60
-更新已有文件：追加 --overwrite，仅更新所选日期。
+Open run.py and edit ROOT, START_DATE, END_DATE, PARAM_OVERRIDES, SAVE and the factor construction at the bottom, then run the file directly. No command-line arguments are used. DATA_PROJECT_ROOT points to the existing project providing DataPool.
 
 ## Python 调用
 ```python

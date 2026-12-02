@@ -61,47 +61,51 @@ def run_history(factor, start=None, end=None, *, params=None, overrides=None,
     return dates[positions], result, path
 
 
-def main(argv=None):
-    """通过工厂函数创建因子，兼容本地及数据库数据源。
-
-    工厂必须是无参函数，返回已配置数据源与默认参数的因子实例。
-    例：python -m CalcAlpha.base.run --factory my_factor:create_factor
-    """
-    import argparse
-    import importlib
-    import json
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--factory", required=True, help="因子工厂，格式为 module:function")
-    parser.add_argument("--start", help="开始日期，含当日")
-    parser.add_argument("--end", help="结束日期，含当日")
-    parser.add_argument("--params", default="{}", help="临时参数覆盖，JSON 对象")
-    parser.add_argument("--save", action="store_true", help="保存计算结果")
-    parser.add_argument("--output-dir", type=Path, help="factor_pool 目录")
-    parser.add_argument("--output-name", help="输出文件名，不含扩展名")
-    parser.add_argument("--overwrite", action="store_true", help="允许更新已有文件")
-    args = parser.parse_args(argv)
-    if args.save and args.output_dir is None:
-        parser.error("--save 需要 --output-dir")
-    try:
-        overrides = json.loads(args.params)
-    except json.JSONDecodeError as exc:
-        parser.error(f"参数 JSON 无效：{exc}")
-    if not isinstance(overrides, dict):
-        parser.error("--params 必须为 JSON 对象")
-    module, separator, function = args.factory.partition(":")
-    if not separator or not module or not function:
-        parser.error("--factory 格式应为 module:function")
-    factory = getattr(importlib.import_module(module), function)
-    factor = factory()
+def main(factor, *, start=None, end=None, overrides=None, save=False,
+         output_dir=None, output_name=None, overwrite=False, collect=True):
+    """执行已配置的因子，自动释放数据源，并返回历史计算结果。"""
     with factor.source:
-        dates, _, path = run_history(
-            factor, args.start, args.end, overrides=overrides or None,
-            save=args.save, output_dir=args.output_dir,
-            output_name=args.output_name, overwrite=args.overwrite, collect=False,
+        result = run_history(
+            factor, start, end, overrides=overrides, save=save,
+            output_dir=output_dir, output_name=output_name,
+            overwrite=overwrite, collect=collect,
         )
+    dates, _, path = result
     print(f"完成 {len(dates)} 个交易日的计算；保存路径：{path}")
+    return result
 
 
 if __name__ == "__main__":
-    main()
+    # IDE 直接运行本文件：在此处修改配置，无需命令行参数。
+    import sys
+
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+
+    # 当前项目尚未提供 DataPool，暂时复用旧工程的只读接口。
+    # 将来迁移 DataPool 后，只需替换此处导入及路径配置。
+    DATA_PROJECT_ROOT = PROJECT_ROOT.parent / "research2workflow"
+    sys.path.insert(0, str(DATA_PROJECT_ROOT))
+    from ..GetData import DataPool
+    from CalcAlpha.base.example import Momentum, MomentumParams, MomentumSource
+
+    ROOT = Path("Z:/")
+    START_DATE = "2021-01-01"
+    END_DATE = "2026-09-30"
+    PARAM_OVERRIDES = {"window": 60}  # None 表示使用因子默认参数。
+    SAVE = False
+    OUTPUT_DIR = ROOT / "stock" / "factor_pool"
+    OUTPUT_NAME = "momentum_60"
+    OVERWRITE = False  # 更新已有文件的所选日期时设为 True。
+
+    # 替换下面的数据源与因子，即可运行自己的新因子。
+    source = MomentumSource(DataPool(ROOT, asset="stock"), owns_pool=True)
+    factor = Momentum(source, MomentumParams())
+    dates, values, path = main(
+        factor, start=START_DATE, end=END_DATE, overrides=PARAM_OVERRIDES,
+        save=SAVE, output_dir=OUTPUT_DIR, output_name=OUTPUT_NAME,
+        overwrite=OVERWRITE, collect=not SAVE,
+    )
+
+
