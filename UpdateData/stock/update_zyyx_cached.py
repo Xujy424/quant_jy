@@ -727,7 +727,7 @@ if __name__=="__main__":
 
     cfg = AnalystFactorConfig()
 
-    from v2.UpdateData.config import ROOT
+    from UpdateData.config import ROOT
     ticks = np.load(ROOT / "axis" / "stock_ticks.npy", allow_pickle=False)
     valid_ticks = [t for t in ticks if t!='']
     dates = np.load(ROOT / "axis" / "dates.npy", allow_pickle=True)

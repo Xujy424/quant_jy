@@ -10,10 +10,10 @@ import numpy as np
 if __package__:
     from ..config import ROOT
 else:
-    PROJECT_ROOT = Path(__file__).resolve().parents[3]
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
-    from v2.UpdateData.config import ROOT
+    from UpdateData.config import ROOT
 
 
 DATE_RESERVE = 500

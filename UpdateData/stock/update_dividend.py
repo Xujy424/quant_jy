@@ -15,11 +15,11 @@ if __package__:
         valid_stock_ticks,
     )
 else:
-    repo_root = Path(__file__).resolve().parents[3]
+    repo_root = Path(__file__).resolve().parents[2]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    from v2.UpdateData.config import get_jy_conn
-    from v2.UpdateData.utils import (
+    from UpdateData.config import get_jy_conn
+    from UpdateData.utils import (
         asof as _asof,
         date_index as _date_index,
         ensure_memmap,
@@ -211,7 +211,7 @@ __all__ = ["update_dividend"]
 
 
 if __name__ == '__main__':
-    from v2.UpdateData.config import ROOT
+    from UpdateData.config import ROOT
 
     date = '2024-06-14'
     dates = np.load(ROOT / 'axis' / 'dates.npy', allow_pickle=True)

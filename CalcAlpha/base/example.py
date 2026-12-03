@@ -1,7 +1,14 @@
-"""本地 DataPool 动量因子示例；数据库取数可直接继承 DataSource。"""
+"""本地因子示例：只实现 calculate，无需实现外部取数 fetch。
+
+使用方式（localdata 为已创建的 DataPool）：
+    factor = Momentum(MomentumParams(window=20), localdata=localdata)
+    values = factor("2026-09-30")
+    temporary = MomentumParams(window=60)
+    values = factor("2026-09-30", params=temporary)
+"""
 from dataclasses import dataclass
 import numpy as np
-from .core import DataPoolSource, FactorBase
+from .core import FactorBase
 
 
 @dataclass(frozen=True)
@@ -10,25 +17,26 @@ class MomentumParams:
     field: str = "d_essentials/close"
 
     def __post_init__(self):
-        if self.window < 1:
-            raise ValueError("window 必须为正数")
-
-
-class MomentumSource(DataPoolSource):
-    def fetch(self, asof, params):
-        row = self.axis.date_position(asof)
-        if row < params.window:
-            return None  # 历史不足时返回空输入，不缩短窗口。
-        return np.asarray(self.pool.read(params.field, row, start_date=row-params.window))[:, :self.axis.tick_count]
+        if not isinstance(self.window, int) or isinstance(self.window, bool) or self.window < 1:
+            raise ValueError("window 必须为正整数")
 
 
 class Momentum(FactorBase):
+    """过去 window 个交易日的价格涨幅，需读取 window+1 个价格。"""
     name = "momentum"
 
-    def compute(self, data, params):
-        if data is None:
-            return np.full(self.source.axis.tick_count, np.nan)
-        valid = np.isfinite(data[0]) & np.isfinite(data[-1]) & (data[0] != 0)
-        result = np.full(data.shape[1], np.nan)
-        np.divide(data[-1], data[0], out=result, where=valid)
+    def calculate(self, asof, params, external=None):
+        """直接读取本地价格；self.axis 始终引用 self.localdata.axis。
+
+        本地因子不使用 external，但保留该参数以匹配基类接口。
+        """
+        result = np.full(self.axis.tick_count, np.nan)
+        row = self.axis.date_position(asof)
+        if row < params.window:
+            return result  # 历史不足不缩短窗口。
+        prices = np.asarray(self.localdata.read(
+            params.field, row, start_date=row - params.window,
+        ))  # DataPool.read 已按有效股票轴截取。
+        valid = np.isfinite(prices[0]) & np.isfinite(prices[-1]) & (prices[0] != 0)
+        np.divide(prices[-1], prices[0], out=result, where=valid)
         return result - 1

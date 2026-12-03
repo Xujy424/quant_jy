@@ -25,7 +25,7 @@ from scipy import stats
 from ..base.factorbase import FactorBase
 from ..base import maths as m
 from ..base.create_base import FACTOR_NAME
-from v2.UpdateData.config import ROOT
+from UpdateData.config import ROOT
 from .schema import CARDS, PORTFOLIO
 from .input_aglin import FactorInputs
 
@@ -220,7 +220,7 @@ class ResearchRuntime:
                 view.labels = base.labels
                 return view
             view = remember(self.views, view_id, make_view, 3)
-            module = importlib.import_module("v2.SingleFactorTest.perform." + card["module"])
+            module = importlib.import_module("SingleFactorTest.perform." + card["module"])
             function = getattr(module, card["function"])
             before = set(plt.get_fignums())
             try:

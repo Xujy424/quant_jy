@@ -13,7 +13,7 @@ CIFTABLE_PATTERNS = {
     "shshot": "MarketData",
 }
 
-from v2.UpdateData.config import L2DATA_PATH
+from UpdateData.config import L2DATA_PATH
 
 INPUT_DIR = L2DATA_PATH / "raw1"
 OUTPUT_DIR = L2DATA_PATH / "raw"

@@ -8,7 +8,7 @@ import uuid
 
 import numpy as np
 import pandas as pd
-from v2.GetData.data_pool import AxisLoader
+from GetData.data_pool import AxisLoader
 
 
 class FactorInputs:

@@ -10,9 +10,14 @@ Created on Wed Jul  7 13:47:11 2021
 文档说明：
 
 '''
+if __package__ in (None, ""):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import pymssql
 import argparse
-import ZSFundRequestClient as zs
+from GetData import ZSFundRequestClient as zs
 import sys
 import datetime
 import pandas as pd

@@ -33,7 +33,7 @@ class IV30Tests(unittest.TestCase):
         self.assertEqual(resolve_rate(day, 0.03, edb=edb), 0.03)
         edb.assert_not_called()
         with tempfile.TemporaryDirectory() as directory:
-            with patch("v2.UpdateData.option.update_iv30.calculate_iv30", return_value=25.0) as calculate:
+            with patch("UpdateData.option.update_iv30.calculate_iv30", return_value=25.0) as calculate:
                 update_iv30(day, np.array([day], dtype="datetime64[D]"), self.reader,
                             directory, rate=None, edb=edb, rate_code="test")
                 self.assertAlmostEqual(calculate.call_args.kwargs["rate"], np.log1p(0.02))

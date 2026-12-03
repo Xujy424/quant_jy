@@ -850,7 +850,7 @@ if __name__ == "__main__":
     import pandas as pd
     import bisect
     from tqdm import tqdm
-    from v2.UpdateData.config import ROOT, L2DATA_PATH
+    from UpdateData.config import ROOT, L2DATA_PATH
 
     root = L2DATA_PATH
     

@@ -11,11 +11,11 @@ if __package__:
     from .update_barra import BARRA_NAMES
     from ..utils import date_index
 else:
-    repo_root = Path(__file__).resolve().parents[3]
+    repo_root = Path(__file__).resolve().parents[2]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    from v2.UpdateData.stock.update_barra import BARRA_NAMES
-    from v2.UpdateData.utils import date_index
+    from UpdateData.stock.update_barra import BARRA_NAMES
+    from UpdateData.utils import date_index
 
 
 def _group_mask(values, ticks):
@@ -141,6 +141,6 @@ def update_history(root, start_date=None, end_date=None):
 
 
 if __name__ == "__main__":
-    from v2.UpdateData.config import ROOT
+    from UpdateData.config import ROOT
 
     update_history(root=ROOT)

@@ -1,4 +1,4 @@
-﻿"""Read-only access to the axis-backed local research database."""
+"""Read-only access to the axis-backed local research database."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 try:
-    from ..UpdateData.config import ROOT
+    from UpdateData.config import ROOT
 except ImportError:
     import os
     ROOT = Path("Z:/") if os.name == "nt" else Path("/data/shanghai/xujiayi/workflow/data")

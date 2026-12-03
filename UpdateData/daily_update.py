@@ -46,10 +46,10 @@ if __package__:
     from .stock.update_moneyflow import update_d_moneyflow
     from .stock.update_zyyx import update_zyyx
 else:
-    PROJECT_ROOT = Path(__file__).resolve().parents[2]
+    PROJECT_ROOT = Path(__file__).resolve().parents[1]
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
-    from v2.UpdateData.axis import (
+    from UpdateData.axis import (
         delete_before,
         init_axis,
         is_last_tradedate_of_year,
@@ -58,33 +58,33 @@ else:
         update_date,
         update_stockticks,
     )
-    from v2.UpdateData.config import (
+    from UpdateData.config import (
         L2DATA_PATH,
         ROOT,
         get_jy_conn,
         get_str_engine,
         get_zyyx_conn,
     )
-    from v2.UpdateData.level2.generate_bar_snapshot_v2 import update_snapshot
-    from v2.UpdateData.level2.get_l2data import autoload_l2data
-    from v2.UpdateData.level2.preprocess_l2data import update_l2_basic
-    from v2.UpdateData.stock.update_barra import update_barra
-    from v2.UpdateData.stock.update_barra_group import update_barra_group
-    from v2.UpdateData.stock.update_basic import update_basic, update_tradable
-    from v2.UpdateData.stock.update_dividend import update_dividend
-    from v2.UpdateData.stock.update_essentials import (
+    from UpdateData.level2.generate_bar_snapshot_v2 import update_snapshot
+    from UpdateData.level2.get_l2data import autoload_l2data
+    from UpdateData.level2.preprocess_l2data import update_l2_basic
+    from UpdateData.stock.update_barra import update_barra
+    from UpdateData.stock.update_barra_group import update_barra_group
+    from UpdateData.stock.update_basic import update_basic, update_tradable
+    from UpdateData.stock.update_dividend import update_dividend
+    from UpdateData.stock.update_essentials import (
         update_d_essentials,
         update_m_essentials,
     )
-    from v2.UpdateData.stock.update_fundamental import update_fundamental
-    from v2.UpdateData.stock.update_highfreq import update_highfreq
-    from v2.UpdateData.stock.update_index import update_index
-    from v2.UpdateData.stock.update_industry import (
+    from UpdateData.stock.update_fundamental import update_fundamental
+    from UpdateData.stock.update_highfreq import update_highfreq
+    from UpdateData.stock.update_index import update_index
+    from UpdateData.stock.update_industry import (
         update_industry,
         update_sector,
     )
-    from v2.UpdateData.stock.update_moneyflow import update_d_moneyflow
-    from v2.UpdateData.stock.update_zyyx import update_zyyx
+    from UpdateData.stock.update_moneyflow import update_d_moneyflow
+    from UpdateData.stock.update_zyyx import update_zyyx
 
 
 def _close_connection(connection):

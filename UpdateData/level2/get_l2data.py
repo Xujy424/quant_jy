@@ -17,12 +17,12 @@ import polars as pl
 if __package__:
     from . import CIFTABLE_PATTERNS, cifs, L2DATA_PATH
 else:
-    PROJECT_ROOT = Path(__file__).resolve().parents[3]
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
 
-    from v2.UpdateData.level2 import (
+    from UpdateData.level2 import (
         CIFTABLE_PATTERNS,
         cifs,
         L2DATA_PATH,
@@ -99,7 +99,7 @@ if __name__ == "__main__":
     import numpy as np
     import pandas as pd
     import bisect
-    from v2.UpdateData.config import ROOT
+    from UpdateData.config import ROOT
 
     dates = np.load(ROOT / "axis" / "dates.npy", allow_pickle=True)
     dates = [d for d in dates if not np.isnat(d)]

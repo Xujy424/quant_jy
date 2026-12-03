@@ -887,7 +887,7 @@ def update_l2_basic(root, date):
 if __name__ == '__main__':
 
     from tqdm import tqdm
-    from v2.UpdateData.config import ROOT, L2DATA_PATH
+    from UpdateData.config import ROOT, L2DATA_PATH
 
     # rawpath, outpath = generate_path(L2DATA_PATH, '20260624')
 

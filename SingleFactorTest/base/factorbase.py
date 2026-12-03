@@ -10,21 +10,21 @@ if __package__:
     from .backtest import simulate, simulate_theoretical
     from .backtest import PortfolioResult
     from .strategy import build_target
-    from v2.GetData import DataPool
-    from v2.UpdateData.config import ROOT
+    from GetData import DataPool
+    from UpdateData.config import ROOT
 else:
     import sys
     from pathlib import Path
 
-    project_root = Path(__file__).resolve().parents[3]
+    project_root = Path(__file__).resolve().parents[2]
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
-    from v2.SingleFactorTest.base import maths as m
-    from v2.SingleFactorTest.base.backtest import simulate, simulate_theoretical
-    from v2.SingleFactorTest.base.backtest import PortfolioResult
-    from v2.SingleFactorTest.base.strategy import build_target
-    from v2.GetData import DataPool
-    from v2.UpdateData.config import ROOT
+    from SingleFactorTest.base import maths as m
+    from SingleFactorTest.base.backtest import simulate, simulate_theoretical
+    from SingleFactorTest.base.backtest import PortfolioResult
+    from SingleFactorTest.base.strategy import build_target
+    from GetData import DataPool
+    from UpdateData.config import ROOT
 
 
 # 本地字段路径映射。

@@ -1,7 +1,7 @@
 """Run the full SingleFactorTest FactorBase pipeline on smart_money.
 
 From the repository root:
-    python -m v2.SingleFactorTest.run
+    python -m SingleFactorTest.run
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ else:
     project_root = Path(__file__).resolve().parents[2]
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
-    from v2.SingleFactorTest.base.factorbase import FactorBase
+    from SingleFactorTest.base.factorbase import FactorBase
 
 
 FACTOR_NAME = "smart_money"

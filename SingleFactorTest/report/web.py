@@ -1,4 +1,4 @@
-"""单因子研究网页。python -m v2.SingleFactorTest.report.web --root Z:/ --port 8765"""
+"""单因子研究网页。python -m SingleFactorTest.report.web --root Z:/ --port 8765"""
 from __future__ import annotations
 import argparse
 from collections import OrderedDict
@@ -16,8 +16,8 @@ from urllib.parse import urlparse
 
 if not __package__:
     import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    __package__ = "v2.SingleFactorTest.report"
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    __package__ = "SingleFactorTest.report"
 
 from .runtime import ResearchRuntime
 from .schema import SECTIONS

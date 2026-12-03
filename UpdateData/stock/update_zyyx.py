@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 if __package__:
-    # Normal package import, e.g. ``python -m v2.UpdateData.stock.update_zyyx``.
+    # Normal package import, e.g. ``python -m UpdateData.stock.update_zyyx``.
     from ..config import get_zyyx_conn
     from ..utils import (
         asof as _shared_asof,
@@ -19,12 +19,12 @@ if __package__:
     )
 else:
     # IDEs may execute this file directly. Add the repository root so that
-    # ``v2.UpdateData.config`` (and its own relative imports) remains valid.
-    _repository_root = Path(__file__).resolve().parents[3]
+    # ``UpdateData.config`` (and its own relative imports) remains valid.
+    _repository_root = Path(__file__).resolve().parents[2]
     if str(_repository_root) not in sys.path:
         sys.path.insert(0, str(_repository_root))
-    from v2.UpdateData.config import get_zyyx_conn
-    from v2.UpdateData.utils import (
+    from UpdateData.config import get_zyyx_conn
+    from UpdateData.utils import (
         asof as _shared_asof,
         date_index as _date_index,
         ensure_memmap as _shared_ensure_memmap,
@@ -303,7 +303,7 @@ __all__ = [
 
 
 if __name__ == '__main__':
-    from v2.UpdateData.config import ROOT
+    from UpdateData.config import ROOT
 
     date = '2024-06-14'
     dates = np.load(ROOT / 'axis' / 'dates.npy', allow_pickle=True)

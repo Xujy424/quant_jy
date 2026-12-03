@@ -1,111 +1,69 @@
-"""历史因子计算主入口；支持仅计算或保存到 factor_pool。"""
+"""历史因子计算入口：只计算，或直接更新本地 factor_pool。"""
+from contextlib import nullcontext
 from pathlib import Path
-import re
 import numpy as np
+from tqdm.auto import tqdm
+
+if __package__ in (None, ""):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from CalcAlpha.base.core import factor_matrix
 
 
-def run_history(factor, start=None, end=None, *, params=None, overrides=None,
-                save=False, output_dir=None, output_name=None, overwrite=False,
-                collect=True):
-    """返回交易日期、结果矩阵（或 None）以及保存路径（或 None）。
 
-    output_dir 指向 root/asset/factor_pool。完整轴矩阵只映射一次。
-    overwrite=True 允许更新已有文件的所选日期，保留区间外数据。
-    collect=False 可避免在内存中收集全部结果。
-    调用方负责管理数据源生命周期；失败前已写入的日期会保留。
-    同一文件不支持并发写入。
+def run_history(
+        factor, 
+        start, end, *, 
+        params=None, 
+        save=False, folder="factor_pool", output_name=None
+    ):
     """
-    if params is not None and overrides is not None:
-        raise ValueError("params 与 overrides 不能同时传入")
-    active = factor.override(**overrides) if overrides is not None else params
-    axis = factor.source.axis
-    dates = np.asarray(axis.trade_dates, dtype="datetime64[D]")
-    lo = np.datetime64(start, "D") if start is not None else dates[0]
-    hi = np.datetime64(end, "D") if end is not None else dates[-1]
-    if np.isnat(lo) or np.isnat(hi) or lo > hi:
+        计算闭区间交易日，返回日期、结果（保存时为 None）、路径。
+        保存时仅映射一次文件，不收集历史结果；
+        文件不存在则创建，存在则更新所选日期，区间外数据保留。
+    """
+    axis = factor.axis
+    start, end = np.datetime64(start, "D"), np.datetime64(end, "D")
+    if np.isnat(start) or np.isnat(end) or start > end:
         raise ValueError("日期范围无效")
-    positions = np.flatnonzero((dates >= lo) & (dates <= hi))
-    if not len(positions):
+    
+    # 日期轴有序，二分定位边界，无需扫描全轴或构造日期掩码。
+    left, right = np.searchsorted(axis.trade_dates, start), np.searchsorted(axis.trade_dates, end, side="right")
+    dates = axis.trade_dates[left:right]
+    if not len(dates):
         raise ValueError("指定范围内没有交易日")
-    path = matrix = None
-    if save:
-        if output_dir is None:
-            raise ValueError("保存时必须指定 output_dir")
-        name = output_name or factor.name
-        if not re.fullmatch(r"[\w.-]+", name) or name in {".", ".."}:
-            raise ValueError("输出名称只能包含字母、数字、下划线、点和连字符")
-        path = Path(output_dir) / f"{name}.bin"
-        shape = (len(axis.full_dates), len(axis.full_ticks))
-        exists = path.exists()
-        if exists and not overwrite:
-            raise FileExistsError(f"{path} 已存在，请更名或设置 overwrite=True")
-        if exists and path.stat().st_size != int(np.prod(shape)) * 4:
-            raise ValueError("已有矩阵大小与完整坐标轴不一致")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        matrix = np.memmap(path, dtype=np.float32, mode="r+" if exists else "w+", shape=shape)
-        if not exists:
-            matrix[:] = np.nan
-    result = np.empty((len(positions), axis.tick_count), dtype=np.float32) if collect else None
-    try:
-        for i, row in enumerate(positions):
-            values = factor.calculate(dates[row], params=active)
-            if result is not None:
-                result[i] = values
-            if matrix is not None:
-                matrix[row] = np.nan
-                matrix[row, :axis.tick_count] = values
-    finally:
-        if matrix is not None:
-            matrix.flush()
-            del matrix
-    return dates[positions], result, path
-
-
-def main(factor, *, start=None, end=None, overrides=None, save=False,
-         output_dir=None, output_name=None, overwrite=False, collect=True):
-    """执行已配置的因子，自动释放数据源，并返回历史计算结果。"""
-    with factor.source:
-        result = run_history(
-            factor, start, end, overrides=overrides, save=save,
-            output_dir=output_dir, output_name=output_name,
-            overwrite=overwrite, collect=collect,
-        )
-    dates, _, path = result
-    print(f"完成 {len(dates)} 个交易日的计算；保存路径：{path}")
-    return result
+    
+    path = Path(factor.localdata.root) / factor.localdata.asset / folder / f"{output_name or factor.name}.bin" if save else None
+    storage = factor_matrix(path, axis) if save else nullcontext()
+    with storage as matrix: # 两种模式共用同一个写入循环；保存模式使用文件视图，不复制历史矩阵。
+        output = matrix[left:right, :axis.tick_count] if save else np.empty((len(dates), axis.tick_count), dtype=np.float32)
+        try:
+            for i, day in enumerate(tqdm(dates, desc=factor.name, unit="day", miniters=1)):
+                output[i] = factor(day, params=params)
+            result = None if save else output
+        finally:
+            del output
+    return dates, result, path
 
 
 if __name__ == "__main__":
-    # IDE 直接运行本文件：在此处修改配置，无需命令行参数。
-    import sys
-
-    PROJECT_ROOT = Path(__file__).resolve().parents[2]
-    if str(PROJECT_ROOT) not in sys.path:
-        sys.path.insert(0, str(PROJECT_ROOT))
-
-    # 当前项目尚未提供 DataPool，暂时复用旧工程的只读接口。
-    # 将来迁移 DataPool 后，只需替换此处导入及路径配置。
-    DATA_PROJECT_ROOT = PROJECT_ROOT.parent / "research2workflow"
-    sys.path.insert(0, str(DATA_PROJECT_ROOT))
-    from ..GetData import DataPool
-    from CalcAlpha.base.example import Momentum, MomentumParams, MomentumSource
+    # 在 IDE 直接运行；替换因子实例即可计算自己的因子。
+    from GetData import DataPool
+    from CalcAlpha.base.example import Momentum, MomentumParams
 
     ROOT = Path("Z:/")
     START_DATE = "2021-01-01"
     END_DATE = "2026-09-30"
-    PARAM_OVERRIDES = {"window": 60}  # None 表示使用因子默认参数。
+    PARAMS = MomentumParams(window=60)
     SAVE = False
-    OUTPUT_DIR = ROOT / "stock" / "factor_pool"
+    FOLDER = "factor_pool"
     OUTPUT_NAME = "momentum_60"
-    OVERWRITE = False  # 更新已有文件的所选日期时设为 True。
 
-    # 替换下面的数据源与因子，即可运行自己的新因子。
-    source = MomentumSource(DataPool(ROOT, asset="stock"), owns_pool=True)
-    factor = Momentum(source, MomentumParams())
-    dates, values, path = main(
-        factor, start=START_DATE, end=END_DATE, overrides=PARAM_OVERRIDES,
-        save=SAVE, output_dir=OUTPUT_DIR, output_name=OUTPUT_NAME,
-        overwrite=OVERWRITE, collect=not SAVE,
-    )
-
-
+    with DataPool(ROOT, asset="stock") as pool:
+        factor = Momentum(MomentumParams(), localdata=pool)
+        dates, values, path = run_history(
+            factor, START_DATE, END_DATE, params=PARAMS, save=SAVE,
+            folder=FOLDER, output_name=OUTPUT_NAME,
+        )
+    print(f"完成 {len(dates)} 个交易日的计算；保存路径：{path}")

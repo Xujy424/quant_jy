@@ -20,11 +20,11 @@ import polars as pl
 if __package__:
     from . import generate_bar_snapshot_v2 as snapshot
 else:
-    PROJECT_ROOT = Path(__file__).resolve().parents[3]
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
 
-    from v2.UpdateData.level2 import generate_bar_snapshot_v2 as snapshot
+    from UpdateData.level2 import generate_bar_snapshot_v2 as snapshot
 
 
 def _size_mb(frame: pl.DataFrame | None) -> float:
@@ -265,7 +265,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Profile L2 bar snapshot generation without full-market load"
     )
-    from v2.UpdateData.config import L2DATA_PATH
+    from UpdateData.config import L2DATA_PATH
     parser.add_argument("--root", default=str(L2DATA_PATH))
     parser.add_argument("--date", default="20260624")
     parser.add_argument("--exchange", choices=("sh", "sz"), default="sz")

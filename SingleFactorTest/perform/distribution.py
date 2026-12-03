@@ -13,11 +13,11 @@ else:
     import sys
     from pathlib import Path
 
-    project_root = Path(__file__).resolve().parents[3]
+    project_root = Path(__file__).resolve().parents[2]
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
-    from v2.SingleFactorTest.base import maths as m
-    from v2.SingleFactorTest.perform.formatting import format_table, PERFORMANCE_PERCENT
+    from SingleFactorTest.base import maths as m
+    from SingleFactorTest.perform.formatting import format_table, PERFORMANCE_PERCENT
 
 
 def value_table(base, processed=True):
@@ -161,10 +161,10 @@ if __name__ == "__main__":
     import sys
     from pathlib import Path
 
-    project_root = Path(__file__).resolve().parents[3]
+    project_root = Path(__file__).resolve().parents[2]
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
-    from v2.SingleFactorTest.base.create_base import create_base
+    from SingleFactorTest.base.create_base import create_base
 
     base = create_base()
     table1 = value_table(base, processed=True)

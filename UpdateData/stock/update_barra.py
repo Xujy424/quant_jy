@@ -22,11 +22,11 @@ import numpy as np
 import pandas as pd
 
 if not __package__:
-    repo_root = Path(__file__).resolve().parents[3]
+    repo_root = Path(__file__).resolve().parents[2]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
-from v2.UpdateData.utils import date_index, ensure_memmap
+from UpdateData.utils import date_index, ensure_memmap
 
 BARRA_NAMES = ('beta', 'btop', 'size', 'nonlinear_size', 'momentom',
                'residual_vol', 'liquidity', 'leverage', 'growth1', 'earnings_yield')
@@ -379,7 +379,7 @@ def _cashflow_depreciation_reports(date, conn, *, start_date=None):
     Query source reports rather than stale binaries: IntAAmort was previously
     lost when the writer intersected its name with IntangibleAssetAmortization.
     """
-    from v2.UpdateData.stock.update_fundamental import _columns
+    from UpdateData.stock.update_fundamental import _columns
 
     target = pd.Timestamp(date).normalize()
     frames = []
@@ -411,7 +411,7 @@ def _cash_earnings(date, ticks, profit, conn):
     values. Depreciation must be known; unreported amortization is optional.
     This follows the independently validated policy without future reports.
     """
-    from v2.UpdateData.stock.update_fundamental import _ttm_values
+    from UpdateData.stock.update_fundamental import _ttm_values
 
     frame = _cashflow_depreciation_reports(date, conn).copy()
     if frame.empty:

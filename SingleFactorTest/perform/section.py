@@ -12,12 +12,12 @@ if __package__:
 else:
     import sys
     from pathlib import Path
-    project_root = Path(__file__).resolve().parents[3]
+    project_root = Path(__file__).resolve().parents[2]
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
-    from v2.SingleFactorTest.base import maths as m
-    from v2.SingleFactorTest.perform.formatting import format_table, PERFORMANCE_PERCENT
-    from v2.SingleFactorTest.perform.overall_cross_section import basic_info
+    from SingleFactorTest.base import maths as m
+    from SingleFactorTest.perform.formatting import format_table, PERFORMANCE_PERCENT
+    from SingleFactorTest.perform.overall_cross_section import basic_info
 
 
 industry_to_id = {
@@ -199,10 +199,10 @@ if __name__ == "__main__":
     import sys
     from pathlib import Path
 
-    project_root = Path(__file__).resolve().parents[3]
+    project_root = Path(__file__).resolve().parents[2]
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
-    from v2.SingleFactorTest.base.create_base import create_base
+    from SingleFactorTest.base.create_base import create_base
 
     base = create_base()
     domain = "index"

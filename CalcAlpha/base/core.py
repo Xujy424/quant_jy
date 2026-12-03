@@ -1,73 +1,80 @@
-"""因子与数据源契约：取数、计算分离，不包含因子预处理。"""
+"""因子基类：本地数据直接读取，外部数据通过 fetch 获取。"""
 from abc import ABC, abstractmethod
-from dataclasses import is_dataclass, replace
-from typing import Generic, TypeVar
+from pathlib import Path
+from contextlib import contextmanager
 import numpy as np
 
-P = TypeVar("P")
-D = TypeVar("D")
 
 
-class DataSource(ABC, Generic[P, D]):
-    """数据源基类，可接入本地文件、数据库或远程接口。
+class FactorBase(ABC):
+    """继承后实现 calculate；需要外部数据时再实现 fetch。
 
-    子类提供 axis（遵循 DataPool.axis 契约）并实现 fetch。
-    自建连接可覆盖 close 释放；共享连接由调用方管理。
+    所有因子统一使用 localdata.axis，包括通过 fetch 获取外部数据的因子。
+    外部资源由调用方管理。
     """
-
-    @abstractmethod
-    def fetch(self, asof, params: P) -> D:
-        """获取截至 asof 时点可得的数据，返回计算所需的任意对象。"""
-
-    def close(self):
-        """释放本数据源拥有的资源；默认无操作。"""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
-
-
-class DataPoolSource(DataSource):
-    """复用已有 DataPool；子类仅需实现 fetch。
-
-    owns_pool=False 时不关闭外部共享的 DataPool。
-    """
-
-    def __init__(self, pool, *, owns_pool=False):
-        self.pool = pool
-        self.axis = pool.axis
-        self.owns_pool = owns_pool
-
-    def close(self):
-        if self.owns_pool:
-            self.pool.close()
-
-
-class FactorBase(ABC, Generic[P, D]):
-    """新因子继承此类实现 compute；参数建议使用冻结 dataclass。"""
     name: str
 
-    def __init__(self, source: DataSource[P, D], params: P):
-        self.source = source
+    def __init__(self, params, *, localdata, connection=None):
         self.params = params
+        self.localdata = localdata
+        self.connection = connection
+        if getattr(localdata, "axis", None) is None:
+            raise ValueError("localdata 必须提供 axis")
+
+    @property
+    def axis(self):
+        """统一引用本地数据轴，避免另行维护一份坐标轴。"""
+        return self.localdata.axis
+
+    def fetch(self, asof, params):
+        """获取聚源等外部数据；本地因子无需覆盖，默认返回 None。
+
+        返回值会作为 external 传给 calculate；查询应限制截至 asof 可得。
+        """
+        return None
 
     @abstractmethod
-    def compute(self, data: D, params: P) -> np.ndarray:
-        """返回与 axis.ticks 对齐的一维原始值，不负责取数或保存。"""
+    def calculate(self, asof, params, external=None):
+        """计算原始值，可直接用 self.localdata.read 读取本地数据。
 
-    def calculate(self, asof, *, params=None):
-        """使用同一组参数取数和计算，不修改实例的默认参数。"""
-        active = self.params if params is None else params
-        values = np.asarray(self.compute(self.source.fetch(asof, active), active), dtype=np.float32)
-        axis = self.source.axis
-        if values.shape != (axis.tick_count,):
-            raise ValueError(f"{self.name}: 结果形状 {values.shape}，期望 {(axis.tick_count,)}")
+        external 为 fetch 的结果；返回按 axis.ticks 排列的一维数组。
+        """
+
+    def __call__(self, asof, *, params=None, save=False,
+                 folder="factor_pool", output_name=None):
+        """通过 factor(asof) 调用：依次取数、计算、校验输出。
+
+        save=True 时按完整轴写入本地，预留列补 NaN。始终返回有效股票数组。
+        调用已有实例，不重新实例化；批量保存使用 run_history 减少文件映射。
+        """
+        params = self.params if params is None else params
+        external = self.fetch(asof, params)
+        values = np.asarray(self.calculate(asof, params, external), dtype=np.float32)
+        if values.shape != (self.axis.tick_count,):
+            raise ValueError(f"{self.name}: 输出形状 {values.shape}，期望 {(self.axis.tick_count,)}")
+        if save:
+            row = self.axis.date_position(asof)
+            path = Path(self.localdata.root) / self.localdata.asset / folder / f"{output_name or self.name}.bin"
+            with factor_matrix(path, self.axis) as matrix:
+                matrix[row, :self.axis.tick_count] = values
         return values
 
-    def override(self, **changes):
-        """生成临时参数，未知字段及参数合法性由 dataclass 校验。"""
-        if not is_dataclass(self.params) or isinstance(self.params, type):
-            raise TypeError("字典覆盖要求 params 为 dataclass 实例，也可直接传入完整 params")
-        return replace(self.params, **changes)
+    
+@contextmanager
+def factor_matrix(path, axis):
+    """文件不存在则创建，存在则更新；退出时将修改刷到磁盘。"""
+    path = Path(path)
+    shape = (len(axis.full_dates), len(axis.full_ticks))
+    exists = path.exists()
+    dtype = np.dtype("float32")
+    if exists and path.stat().st_size != shape[0] * shape[1] * dtype.itemsize:
+        raise ValueError("文件大小与完整数据轴不一致")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    matrix = np.memmap(path, dtype=dtype, mode="r+" if exists else "w+", shape=shape)
+    try:
+        if not exists:
+            matrix[:] = np.nan
+        yield matrix
+    finally:
+        matrix.flush()
+        del matrix

@@ -9,11 +9,11 @@ if __package__:
     from ..config import get_jy_conn
     from ..utils import asof as _date, ensure_memmap, valid_stock_ticks
 else:
-    root = Path(__file__).resolve().parents[3]
+    root = Path(__file__).resolve().parents[2]
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
-    from v2.UpdateData.config import get_jy_conn
-    from v2.UpdateData.utils import (
+    from UpdateData.config import get_jy_conn
+    from UpdateData.utils import (
         asof as _date,
         ensure_memmap,
         valid_stock_ticks,
@@ -272,7 +272,7 @@ __all__ = ["update_fundamental", "STATEMENT_TABLES"]
 
 
 if __name__ == '__main__':
-    from v2.UpdateData.config import ROOT
+    from UpdateData.config import ROOT
 
     date = '2024-06-14'
     dates = np.load(ROOT / 'axis' / 'dates.npy', allow_pickle=True)

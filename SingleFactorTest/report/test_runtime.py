@@ -122,7 +122,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_fee_changes_reuse_targets(self):
         self.runtime.render('sample', 'nav', {'commission': .001})
-        with patch('v2.SingleFactorTest.base.factorbase.FactorBase.cal_groups', side_effect=AssertionError('unexpected rebuild')):
+        with patch('SingleFactorTest.base.factorbase.FactorBase.cal_groups', side_effect=AssertionError('unexpected rebuild')):
             self.runtime.render('sample', 'nav', {'commission': .003})
 
     def test_uploaded_factor_preview_and_binary_round_trip(self):
@@ -130,7 +130,7 @@ class RuntimeTests(unittest.TestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from .input_aglin import FactorInputs
-        from v2.GetData.data_pool import AxisLoader, DataPool
+        from GetData.data_pool import AxisLoader, DataPool
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root/'axis').mkdir()

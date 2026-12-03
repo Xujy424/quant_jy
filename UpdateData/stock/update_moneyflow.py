@@ -11,10 +11,10 @@ if __package__:
         ensure_memmap as _ensure_memmap,
     )
 else:
-    repo_root = Path(__file__).resolve().parents[3]
+    repo_root = Path(__file__).resolve().parents[2]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    from v2.UpdateData.utils import (
+    from UpdateData.utils import (
         asof as _asof,
         date_index as _date_index,
         ensure_memmap as _ensure_memmap,
@@ -70,7 +70,7 @@ def update_d_moneyflow(root, dates, date, ticks, l2_root=None):
 
 
 if __name__ == '__main__':
-    from v2.UpdateData.config import ROOT, L2DATA_PATH
+    from UpdateData.config import ROOT, L2DATA_PATH
 
     date = '2026-09-30'
     dates = np.load(ROOT / 'axis' / 'dates.npy', allow_pickle=True)

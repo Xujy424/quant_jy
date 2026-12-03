@@ -1,29 +1,40 @@
-# 因子计算框架
+# 因子计算
+只继承 FactorBase，不再封装数据源。
 
-- core.py：DataSource.fetch 取数，FactorBase.compute 计算。
-- run.py：历史计算主入口，支持临时参数和可选保存。
-- example.py：DataPool 动量因子示例。
+- localdata：直接传入 DataPool，在 calculate 中通过 self.localdata.read(...) 使用。
+- fetch(asof, params)：仅用于聚源等外部数据，默认返回 None，本地因子不必实现。
+- calculate(asof, params, external=None)：计算因子，external 接收 fetch 返回的数据，可同时读取本地数据。
+- __call__：依次调用 fetch、calculate，并校验输出形状；无预处理。
 
-## IDE
-
-Open run.py and edit ROOT, START_DATE, END_DATE, PARAM_OVERRIDES, SAVE and the factor construction at the bottom, then run the file directly. No command-line arguments are used. DATA_PROJECT_ROOT points to the existing project providing DataPool.
-
-## Python 调用
+## 本地因子
+参考 example.py：Momentum 只实现 calculate。
 ```python
-from CalcAlpha.base.run import run_history
-from CalcAlpha.base.example import Momentum, MomentumParams, MomentumSource
-
-with MomentumSource(pool, owns_pool=False) as source:
-    factor = Momentum(source, MomentumParams())
-    dates, values, path = run_history(
-        factor, "2021-01-01", "2026-09-30",
-        overrides={"window": 60},
-        save=False,
-    )
+with DataPool("Z:/", asset="stock") as localdata:
+    factor = Momentum(MomentumParams(), localdata=localdata)
+    values = factor("2026-09-30")
 ```
 
-DataPool 从实际项目导入，框架不绑定旧工程。输出矩阵格式与原 backtest 一致：完整日期轴×完整股票轴的 float32 .bin，预留位置为 NaN。collect=False 避免在内存中收集整段历史结果。
+## 外部或混合因子
+```python
+class MyFactor(FactorBase):
+    name = "my_factor"
 
-数据库数据源继承 DataSource，提供 axis 与 fetch；compute 返回与 axis.ticks 对齐的一维数组。axis 需提供 trade_dates、ticks、tick_count、full_dates、full_ticks、date_position。有效日期与股票须为完整轴的连续前缀。取数应保证时点可得性，缓存键包含影响取数的参数。
+    def fetch(self, asof, params):
+        # 在此使用 self.connection 查询聚源；按 asof 限制可得数据。
+        # 返回数组、表或字典均可，并保证股票对齐。
+        ...
 
-参数建议采用冻结 dataclass 并校验合法性。保存时必须指定 output_dir；同一文件不支持并发写入，失败前已写入的数据会保留。已有文件只校验大小，调用方须保证轴顺序一致。
+    def calculate(self, asof, params, external=None):
+        # external 为外部查询结果；本地数据直接读取。
+        close = self.localdata.read("d_essentials/close", asof)
+        ...
+
+factor = MyFactor(params, localdata=localdata, connection=connection)
+```
+所有因子都传入 localdata，统一使用 localdata.axis；即使数值完全来自聚源，也按该轴排列结果。连接和 DataPool 由调用方管理。基类校验输出长度，外部数据的股票代码映射须在因子中完成。
+
+## 历史计算
+单日计算并保存：`factor(asof, save=True)`。保存到 localdata.root / localdata.asset / factor_pool，文件不存在则创建，存在则更新当日。文件按完整轴保存，预留列补 NaN；返回值始终为有效股票数组。可通过 output_name 区分参数版本。
+
+在 IDE 直接运行 run.py，修改底部因子、日期、参数和 SAVE。run_history(params=MomentumParams(window=60))
+历史入口支持 params、save、folder、output_name。folder 默认为 factor_pool，output_name 默认为因子名。固定显示 tqdm；save=True 创建或更新文件，只写所选日期，区间外数据保留，返回日期、None、路径。save=False 不写文件，返回日期、结果矩阵、None。文件使用完整轴 float32，预留位置为 NaN。轴顺序须保持一致，不支持同文件并发写入，失败前写入的数据保留。

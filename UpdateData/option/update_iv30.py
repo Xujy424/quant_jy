@@ -15,8 +15,8 @@ if __package__:
     from ..utils import asof, date_index, ensure_memmap
 else:
     import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from v2.UpdateData.utils import asof, date_index, ensure_memmap
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from UpdateData.utils import asof, date_index, ensure_memmap
 
 INDEX_CODES = {"IO": "000300.SH", "MO": "000852.SH"}
 OUTPUT_NAMES = {"IO": "HS300_IV30", "MO": "CSI1000_IV30"}
@@ -252,7 +252,7 @@ def update_iv30(date, dates, wsd, root, *, prefix="IO", rate=0.02,
 
 if __name__ == "__main__":
     from v2.Monitor.context import MonitorContext
-    from v2.UpdateData.config import ROOT
+    from UpdateData.config import ROOT
     from tqdm import tqdm
 
     # date = "2026-07-24"
