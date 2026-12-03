@@ -45,8 +45,7 @@ class EPDRFactor(FactorBase):
             industry = np.asarray(
                 self.localdata.read(cfg.industry_field, day), float
             )[:n]
-            ep = np.divide(1., pe, out=np.full_like(pe, np.nan),
-                           where=np.isfinite(pe) & ((pe > 0) if cfg.exclude_negative_ep else (pe != 0)))
+            ep = np.divide(1., pe, out=np.full_like(pe, np.nan), where=np.isfinite(pe) & ((pe > 0) if cfg.exclude_negative_ep else (pe != 0)))
             ind = np.full_like(ep, np.nan)
             for code in np.unique(industry[np.isfinite(industry)]):
                 members = industry == code
