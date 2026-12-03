@@ -228,7 +228,10 @@ class FactorBase:
         Params: 无，使用实例配置；Return: DataFrame，并保存self.alpha。
         """
         values = m.transform(
-            self.raw_alpha.where(self.pct.notna()) * self.direction, 
+            self.raw_alpha.where(
+                self.fields["tradable_t"].eq(1)
+                & self.pct.notna() & np.isfinite(self.raw_alpha)
+            ) * self.direction,
             self.transform
         )
         if self.neutralize:

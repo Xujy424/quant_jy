@@ -78,7 +78,10 @@ def basic_info(
         excess = excess.reindex(holds.index)
     turnover = holds.sub(holds.shift(1).fillna(0)).abs().sum(axis=1) / 2
 
-    coverage = np.sum(~np.isnan(base.alpha), axis=1)/np.sum(base.fields['tradable_t'],axis=1)
+    universe = base.fields['tradable_t'].eq(1)
+    coverage = (np.isfinite(base.alpha) & universe).sum(axis=1).div(
+        universe.sum(axis=1).replace(0, np.nan)
+    )
 
     result = pd.DataFrame({"excess_return": excess, "coverage": coverage.reindex(excess.index), "turnover": turnover})
     result.attrs["horizon"] = horizon
