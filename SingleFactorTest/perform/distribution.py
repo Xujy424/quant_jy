@@ -108,9 +108,10 @@ def group_table(base, horizon=1, domain="universe", name=None, num_groups=10):
         group_id = int(group[1:]) if group != "Average" else None
         membership = codes.eq(group_id) if group_id is not None else codes.notna()
         members = membership.reindex(sample_dates).astype(float)
-        changes = members.diff().abs().sum(axis=1)
-        group_size = members.sum(axis=1).add(members.shift(1).sum(axis=1))
-        turnover = changes.div(group_size.replace(0, np.nan))
+        previous = members.shift(1).fillna(0)
+        changes = members.sub(previous).abs().sum(axis=1)
+        previous_size = previous.abs().sum(axis=1)
+        turnover = changes.div(previous_size.replace(0, np.nan)) / 2
         row = m.performance(ret, turnover, annual_days=252 / horizon)
         var = benchmark.var()
         row["beta"] = ret.cov(benchmark) / var if var > 0 else np.nan
