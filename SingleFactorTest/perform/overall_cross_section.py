@@ -76,7 +76,7 @@ def basic_info(
     if horizon > 1:
         holds = holds.loc[base.report_start:].iloc[::horizon]
         excess = excess.reindex(holds.index)
-    turnover = holds.sub(holds.shift(1).fillna(0)).abs().sum(axis=1) / 2
+    turnover = holds.sub(holds.shift(1).fillna(0)).abs().sum(axis=1) / (holds.shift(1).fillna(0)).abs().sum(axis=1) / 2  # 单边换手
 
     universe = base.fields['tradable_t'].eq(1)
     coverage = (np.isfinite(base.alpha) & universe).sum(axis=1).div(
