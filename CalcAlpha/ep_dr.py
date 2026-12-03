@@ -14,7 +14,7 @@ from CalcAlpha.base.run import run_history
 
 @dataclass(frozen=True)
 class EPDRConfig:
-    exclude_negative_ep: bool = True
+    exclude_negative_ep: bool = False
     years: int = 3
     min_observations: int = 504
     pe_field: str = "fundamental/valuation/pe_ttm"
