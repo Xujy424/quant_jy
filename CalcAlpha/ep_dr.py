@@ -113,4 +113,13 @@ def main(root="Z:/"):
 
 
 if __name__ == "__main__":
-    main()
+    import os
+    _LINUX_ROOT = Path("/data/shanghai/xujiayi/workflow/data")
+    _WINDOWS_ROOT = Path("Z:/")
+    ROOT = Path(
+        os.environ.get(
+            "RESEARCH_DATA_ROOT",
+            _WINDOWS_ROOT if os.name == "nt" else _LINUX_ROOT,
+        )
+    )
+    main(ROOT)
