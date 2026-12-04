@@ -6,52 +6,24 @@ import pandas as pd
 
 
 @dataclass(frozen=True)
-class ReportSource:
-    table: str
-    field: str
-    where: str = ""
-    priority: int = 0
-    company_field: str = "CompanyCode"
-    period_field: str = "EndDate"
-    publish_field: str = "InfoPublDate"
-    id_field: str = "ID"
-
-
-@dataclass(frozen=True)
 class FundamentalConfig:
     name: str
-    sources: tuple[ReportSource, ...]
     output_path: str
     asset: str = "stock"
     price_field: str = "d_essentials/close"
 
-    def __post_init__(self):
-        if not self.sources:
-            raise ValueError("至少配置一个数据源")
 
-
-def load_reports(connection, config, end):
-    """读取截至 end 的历史事件，不限制起点。SQL 配置仅来自可信本地代码。"""
+def load_reports(connection, sql, end):
+    """调用方传入 SQL，返回 id/tick/end_date/publish_date/value。
+    source_priority 可选，数值越大越优先；读取后统一限制截止日。
+    SQL 应读取完整披露历史，不要按输出起始日截断。
+    """
     import polars as pl
-    cutoff = str(np.datetime64(end, "D"))
-    if cutoff == "NaT":
-        raise ValueError("无效截止日")
-    frames = []
-    for s in config.sources:
-        sql = f"""
-            SELECT f.{s.id_field} AS id, m.SecuCode AS tick,
-                   f.{s.period_field} AS end_date,
-                   f.{s.publish_field} AS publish_date,
-                   f.{s.field} AS value
-            FROM dbo.{s.table} AS f
-            JOIN dbo.SecuMain AS m ON m.CompanyCode=f.{s.company_field}
-            WHERE f.{s.publish_field} < DATEADD(day,1,CONVERT(date,'{cutoff}'))
-              AND m.SecuCategory=1 AND m.SecuMarket IN (83,90) {s.where}
-        """
-        frame = pl.read_database(sql, connection, infer_schema_length=None).to_pandas()
-        frame["source_priority"] = s.priority
-        frames.append(frame)
-    return pd.concat(frames, ignore_index=True)
+    reports = pl.read_database(sql, connection, infer_schema_length=None).to_pandas()
+    if 'source_priority' not in reports:
+        reports['source_priority'] = 0
+    reports['publish_date'] = pd.to_datetime(reports['publish_date'], errors='coerce')
+    return reports.loc[reports.publish_date < pd.Timestamp(end) + pd.Timedelta(days=1)]
 
 
 def clean_reports(reports):
@@ -98,21 +70,16 @@ def select_first_valid(reports, windows):
     keys = ['tick', 'end_date']
     f = reports.merge(windows, on=keys, how='left', validate='many_to_one')
     f = f.sort_values(keys + ['publish_date']).reset_index(drop=True)
+    # 首次公告记录
     first = f.publish_date.eq(f.first_publish_date)
     in_window = f.next_publish_date.isna() | f.publish_date.lt(f.next_publish_date)
-    eligible = f.value.notna() & in_window
+    # 当前记录非空且未超过窗口
+    eligible = f.value.notna() & in_window 
+    # 当前记录时第一次有效数值披露
     count = eligible.groupby([f[k] for k in keys], sort=False).cumsum()
     supplement = eligible & count.eq(1) & ~first
     f['event_type'] = np.where(first, 'first', 'supplement')
     return f.loc[first | supplement].reset_index(drop=True)
-
-
-def select_latest_period(events):
-    """当前指标专用投影：同日取最新期，迟发旧期不得覆盖新期。"""
-    f = (events.sort_values(['tick', 'publish_date', 'end_date'])
-         .drop_duplicates(['tick', 'publish_date'], keep='last'))
-    latest = f.groupby('tick', sort=False)['end_date'].cummax()
-    return f.loc[f.end_date.eq(latest)].reset_index(drop=True)
 
 
 def prepare_quarterly_reports(raw_reports):
@@ -127,6 +94,14 @@ def prepare_quarterly_reports(raw_reports):
                  quarterly_event_rows=len(events), supplement_rows=int(events.event_type.eq('supplement').sum()),
                  removed_revision_or_late_supplement_rows=len(unique)-len(events))
     return events, stats
+
+
+def select_latest_period(events):
+    """当前指标专用投影：同日取最新期，迟发旧期不得覆盖新期。"""
+    f = (events.sort_values(['tick', 'publish_date', 'end_date'])
+         .drop_duplicates(['tick', 'publish_date'], keep='last'))
+    latest = f.groupby('tick', sort=False)['end_date'].cummax()
+    return f.loc[f.end_date.eq(latest)].reset_index(drop=True)
 
 
 def filter_pit_reports(raw_reports):
@@ -204,12 +179,12 @@ def coverage_statistics(values, close):
                 coverage=m/n if n else np.nan)
 
 
-def update_fundamental(root, connection, config, start=None, end=None):
+def update_fundamental(root, connection, config, sql, start=None, end=None):
     from GetData.data_pool import DataPool
     with DataPool(root, asset=config.asset) as localdata:
         axis = localdata.axis
         left, right, dates = resolve_dates(axis, start, end)
-        raw = load_reports(connection, config, dates[-1])
+        raw = load_reports(connection, sql, dates[-1])
         pit, stats = filter_pit_reports(raw)
         close = localdata.read(config.price_field, right-1, start_date=left)
         values = align_daily(pit, dates, axis.ticks, close)

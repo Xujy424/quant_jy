@@ -29,6 +29,7 @@ class EPDRConfig:
 
 class EPDRFactor(FactorBase):
     name = "ep_dr"
+    log_transform = False
     dependencies = ("fundamental/valuation/pe_ttm", "industry/industry")
 
     def __init__(self, params, *, localdata, connection=None):
@@ -49,7 +50,7 @@ class EPDRFactor(FactorBase):
                 1., pe,
                 out=np.full_like(pe, np.nan),
                 where=np.isfinite(pe) & (
-                    (pe > 0) if cfg.exclude_negative_ep else (pe != 0)
+                    (pe > 0) if cfg.exclude_negative_ep or self.log_transform else (pe != 0)
                 )
             )
 
@@ -60,6 +61,9 @@ class EPDRFactor(FactorBase):
                 if valid.any():
                     ind[members] = np.median(ep[valid])
 
+            if self.log_transform:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    ep, ind = np.log(ep), np.log(ind)
             self._rows[day] = (ep, ind)
 
         return self._rows[day]
@@ -109,50 +113,63 @@ class EPDRFactor(FactorBase):
         eligible = (
             np.isfinite(ep[:, -1])
             & np.isfinite(ind[:, -1])
-            & (ind[:, -1] != 0)
             & (valid.sum(axis=1) >= cfg.min_observations)
         )
 
-        for stock in np.flatnonzero(eligible):
-            y, z = ep[stock], ind[stock]
-
-            # 当日只用于最终信号，不参与回归拟合。
-            mask = valid[stock]
-            target = delta_ep[stock, mask]
-
-            design = np.column_stack((
-                np.ones(len(target)),
-                y[:-2][mask],
-                z[:-2][mask],
-                delta_ind[stock, mask]
-            ))
-
-            beta, _, rank, _ = np.linalg.lstsq(
-                design, target, rcond=None
-            )
-
-            # 修正：提取完整 ECM 回归系数。
-            c, a, b, d = beta
-
-            if rank < 4 or abs(a) <= cfg.denominator_tolerance:
-                continue
-
-            # 修正：长期均衡 EP 必须包含回归截距。
-            estimate = -(c + b * z[-1]) / a
-
-            if (
-                np.isfinite(estimate)
-                and abs(estimate) > cfg.denominator_tolerance
-            ):
-                value = (y[-1] - estimate) / estimate
-
-                if np.isfinite(value):
-                    out[stock] = value
+        stocks = np.flatnonzero(eligible)
+        # 分块批量 SVD，保留 lstsq 的秩阈值，避免正规方程放大条件数。
+        for left in range(0, len(stocks), 128):
+            idx = stocks[left:left + 128]
+            y, z, mask = ep[idx], ind[idx], valid[idx]
+            design = np.stack((np.ones_like(mask, dtype=float), y[:, :-2],
+                               z[:, :-2], delta_ind[idx]), axis=-1)
+            design = np.where(mask[..., None], design, 0.)
+            target = np.where(mask, delta_ep[idx], 0.)
+            q, r = np.linalg.qr(design, mode="reduced")
+            u, singular, vh = np.linalg.svd(r, full_matrices=False)
+            tolerance = (np.finfo(float).eps * np.maximum(mask.sum(axis=1), 4)
+                         * singular[:, 0])
+            full_rank = singular[:, -1] > tolerance
+            inverse = np.divide(1., singular, out=np.zeros_like(singular),
+                                where=singular > tolerance[:, None])
+            reduced_target = np.einsum('nti,nt->ni', q, target)
+            projected = np.einsum('nij,ni->nj', u, reduced_target) * inverse
+            beta = np.einsum('nij,ni->nj', vh, projected)
+            c, a, b, _ = beta.T
+            good = full_rank & (np.abs(a) > cfg.denominator_tolerance)
+            idx, y, z = idx[good], y[good], z[good]
+            c, a, b = c[good, None], a[good, None], b[good, None]
+            residual = y + (c + b * z) / a
+            history, current = residual[:, :-1], residual[:, -1]
+            finite = np.isfinite(history)
+            count = finite.sum(axis=1)
+            percentile = np.divide(
+                (finite & (history <= current[:, None])).sum(axis=1), count,
+                out=np.full(len(idx), np.nan), where=count > 0)
+            out[idx] = np.where(np.isfinite(current), 2 * percentile - 1, np.nan)
 
         return out
 
 
-def main(root="Z:/"):
+    @staticmethod
+    def _residual_percentile(y, z, c, a, b):
+        """长期均衡偏离的历史分位数，不使用当日构建历史分布。"""
+        historical = y[:-1] + (c + b * z[:-1]) / a
+        historical = historical[np.isfinite(historical)]
+        current = y[-1] + (c + b * z[-1]) / a
+        if not len(historical) or not np.isfinite(current):
+            return np.nan
+        return 2.0 * np.mean(historical <= current) - 1.0
+
+
+class LogEPDRFactor(EPDRFactor):
+    """正 EP 取对数后的 ECM 长期偏离历史分位数。"""
+
+    name = "log_ep_dr"
+    log_transform = True
+
+
+def main(root="Z:/", start="2010-01-01", end="2026-09-30", *, save=True):
     """IDE 入口：保存指定历史区间的原始因子，逐日显示进度。"""
     from GetData import DataPool
 
@@ -160,10 +177,11 @@ def main(root="Z:/"):
     PARAMS = EPDRConfig()
 
     with DataPool(ROOT, asset="stock") as localdata:
-        factor = EPDRFactor(PARAMS, localdata=localdata)
-        return run_history(
-            factor, "2010-01-01", "2026-09-30", save=True
-        )
+        results = {}
+        for factor_cls in (EPDRFactor, LogEPDRFactor):
+            factor = factor_cls(PARAMS, localdata=localdata)
+            results[factor.name] = run_history(factor, start, end, save=save)
+        return results
 
 
 if __name__ == "__main__":

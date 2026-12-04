@@ -3,21 +3,36 @@ from pathlib import Path
 import sys
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from get_tmp_variables.base.PIT import ReportSource, FundamentalConfig, update_fundamental
+from get_tmp_variables.base.PIT import FundamentalConfig, update_fundamental
+
+
+
 
 CONFIG = FundamentalConfig(
     name='roe_ttm',
-    sources=(
-        ReportSource('LC_MainIndexNew', 'ROETTM', priority=0),
-        ReportSource('LC_STIBMainIndex', 'ROETTM',
-                     where='AND f.IfMerged=1 AND f.IfAdjusted=2', priority=1),
-    ),
     output_path='fundamental/profit/roe_ttm.bin',
 )
 
 
+# 字段查询由调用方提供；新增指标只需提供相同列名的 SQL。
+SQL = """
+SELECT f.ID AS id, m.SecuCode AS tick, f.EndDate AS end_date,
+       f.InfoPublDate AS publish_date, f.ROETTM AS value, 0 AS source_priority
+FROM dbo.LC_MainIndexNew AS f
+JOIN dbo.SecuMain AS m ON m.CompanyCode = f.CompanyCode
+WHERE m.SecuCategory = 1 AND m.SecuMarket IN (83, 90)
+UNION ALL
+SELECT f.ID AS id, m.SecuCode AS tick, f.EndDate AS end_date,
+       f.InfoPublDate AS publish_date, f.ROETTM AS value, 1 AS source_priority
+FROM dbo.LC_STIBMainIndex AS f
+JOIN dbo.SecuMain AS m ON m.CompanyCode = f.CompanyCode
+WHERE m.SecuCategory = 1 AND m.SecuMarket IN (83, 90)
+  AND f.IfMerged = 1 AND f.IfAdjusted = 2
+"""
+
+
 def update_roe(root, connection, start=None, end=None):
-    return update_fundamental(root, connection, CONFIG, start, end)
+    return update_fundamental(root, connection, CONFIG, SQL, start, end)
 
 
 def main():
