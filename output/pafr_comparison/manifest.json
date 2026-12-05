@@ -1,0 +1,28 @@
+{
+  "source_hash": "2ada964d3ae18a8ad88182e9fc1d1cee7ba993d364ba0431314351c34a718529",
+  "sources": [
+    "D:\\3. projects\\xjy\\quant_jy\\CalcAlpha\\pafr.py",
+    "D:\\3. projects\\xjy\\research2workflow\\v2\\UpdateAlpha\\analyst_forecast\\afr.py",
+    "D:\\3. projects\\xjy\\research2workflow\\v2\\UpdateAlpha\\analyst_forecast\\utils.py"
+  ],
+  "start": "2021-10-08",
+  "end": "2026-09-30",
+  "parameters_current": {
+    "lookback_days": 90,
+    "min_reports": 3,
+    "revision_limit": 0.25,
+    "close_field": "d_essentials/close_adj",
+    "half_life_days": 45.0
+  },
+  "parameters_original": {
+    "lookback_days": 90,
+    "max_history_days": 183,
+    "volatility_days": 365,
+    "min_institutions": 3,
+    "revision_limit": 0.25,
+    "close_field": "d_essentials/close_adj",
+    "market_value_field": "d_essentials/circ_mv",
+    "industry_field": "industry/industry"
+  },
+  "recalculated": true
+}

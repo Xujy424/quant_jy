@@ -1,0 +1,22 @@
+{
+  "labels": {
+    "original": "current baseline",
+    "current": "candidate"
+  },
+  "triple_labels": {
+    "original": "original research version",
+    "current": "candidate"
+  },
+  "benchmark": "CSI500 actual price index 000905",
+  "lookback_days": 90,
+  "max_history_days": 183,
+  "min_institutions": 3,
+  "revision_limit": 0.25,
+  "publication_cutoff": "next midnight",
+  "entrytime_cutoff": "next midnight; null entries excluded",
+  "regression": "joint OLS with intercept, log excess returns",
+  "aggregation": "latest per analyst; equal within institutions; equal institutions",
+  "fiscal_year": "report_year == publication year",
+  "production_hash": "202f71f68e8cc5d76cd37a41f7da3a30f4162f8c0fe6303bf85444df2c4278b4",
+  "production_unchanged": true
+}

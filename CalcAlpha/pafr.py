@@ -1,10 +1,9 @@
-"""PAFR: FY2 revisions, analyst-equal aggregation and sequential momentum removal.
+"""PAFR: joint log-momentum removal, latest analyst view, equal institutions.
 
-Use the project's May FY rollover: FY2 is last year before May, this year after.
-Within 90 calendar days, regress event-level AFR on between-report excess returns,
-then regress the residual on post-report excess returns (CSI 500 benchmark).
-Time-weight event residuals per analyst, then equally average analysts per stock.
-Report dates are available at day end; entrytime additionally gates availability.
+Use annual forecasts for each report's publication year. Pair reports within
+183 calendar days and retain revisions from the latest 90 days. Publication
+and non-null entrytime must both be available by the signal day's end.
+Momentum benchmark: actual CSI 500 price index (000905).
 """
 from dataclasses import dataclass
 from datetime import timedelta
@@ -25,14 +24,11 @@ from CalcAlpha.base.run import run_history
 @dataclass(frozen=True)
 class PAFRConfig:
     lookback_days: int = 90
-    min_reports: int = 3
+    max_history_days: int = 183
+    min_institutions: int = 3
     revision_limit: float = 0.25
     close_field: str = "d_essentials/close_adj"
-    half_life_days: float = 45.0
 
-    def __post_init__(self):
-        if not np.isfinite(self.half_life_days) or self.half_life_days <= 0:
-            raise ValueError("half_life_days must be finite and positive")
 
 
 def _datetime(column):
@@ -42,22 +38,13 @@ def _datetime(column):
         text.str.to_datetime("%Y-%m-%d", strict=False),
     ).alias(column)
 
-def _time_weights(report_dates, asof, half_life_days):
-    """Exponential decay in calendar days; normalize within each analyst later."""
-    ages = (np.datetime64(pd.Timestamp(asof).date(), "D")
-            - np.asarray(report_dates, dtype="datetime64[D]")).astype(np.float64)
-    return np.exp2(-ages / half_life_days)
-
 def _residual(y, x):
-    """Centered univariate OLS; constant regressors only remove the mean."""
-    y = np.asarray(y, dtype=np.float64)
-    x = np.asarray(x, dtype=np.float64)
-    yc, xc = y - y.mean(), x - x.mean()
-    scale = np.max(np.abs(xc))
-    if scale == 0:
-        return yc
-    xc = xc / scale
-    return yc - xc * (xc @ yc / (xc @ xc))
+    """Joint OLS with an intercept; lstsq also handles collinear regressors."""
+    y, x = np.asarray(y, dtype=np.float64), np.asarray(x, dtype=np.float64)
+    if len(y) <= x.shape[1] + 1:
+        return y.copy()
+    design = np.column_stack((np.ones(len(y)), x))
+    return y - design @ np.linalg.lstsq(design, y, rcond=None)[0]
 
 
 
@@ -70,17 +57,19 @@ class PAFRFactor(FactorBase):
         self._range = None
 
     def fetch(self, asof, params):
-        """Cache one FY2 cycle; apply both PIT cutoffs before pairing."""
+        """Cache annual query ranges; enforce daily PIT cutoffs before pairing."""
         day = pd.Timestamp(asof).date()
-        year = day.year if day.month >= 5 else day.year - 1
-        if self._range is None or not (self._range[0] == year and self._range[1] <= day <= self._range[2]):
-            end = day.replace(year=year + 1, month=4, day=30)
+        year = day.year
+        if self._range != (year, params.max_history_days):
+            end = day.replace(month=12, day=31)
+            history_start = day.replace(month=1, day=1) - timedelta(days=params.max_history_days)
             sql = f"""
-                SELECT f.id, f.report_id, f.stock_code, ra.author_id,
+                SELECT f.id, f.report_id, f.stock_code, f.organ_id, ra.author_id, f.report_year,
                        f.create_date, f.entrytime, f.forecast_np
                 FROM rpt_forecast_stk f WITH (INDEX(idx_create_date))
                 INNER HASH JOIN rpt_report_author ra ON ra.report_id=f.report_id
-                WHERE f.report_year={year} AND f.report_quarter=4
+                WHERE f.report_year=YEAR(f.create_date) AND f.report_quarter=4
+                  AND f.create_date>='{history_start}'
                   AND f.create_date<'{end + timedelta(days=1)}'
                   AND f.forecast_np IS NOT NULL
                   AND (f.reliability>=5 OR f.reliability IS NULL)
@@ -101,33 +90,44 @@ class PAFRFactor(FactorBase):
                 ORDER BY q.TradingDay
             """
             index = pl.read_database(sql, self.benchmark_connection, infer_schema_length=None)
-            self._index_dates = index["day"].cast(pl.Date).to_numpy()
-            self._index_close = index["close_price"].cast(pl.Float64).to_numpy()
-            self._range = year, day, end
+            index_dates = index["day"].cast(pl.Date).to_numpy()
+            index_close = index["close_price"].cast(pl.Float64).to_numpy()
+            benchmark_rows = np.searchsorted(index_dates, self.axis.trade_dates, side="right") - 1
+            self._benchmark = np.full(len(benchmark_rows), np.nan)
+            valid = benchmark_rows >= 0
+            self._benchmark[valid] = index_close[benchmark_rows[valid]]
+            self._pair_key = None
+            self._range = year, params.max_history_days
 
         cutoff = pd.Timestamp(day + timedelta(days=1)).to_pydatetime()
         start = day - timedelta(days=params.lookback_days)
-        keys = ["tick", "author_id"]
-        reports = (self._reports.filter(
-            (pl.col("create_date") < cutoff) & (pl.col("entrytime").is_null() | (pl.col("entrytime") < cutoff))
+        keys = ["tick", "author_id", "report_year"]
+        # Available sets are nested by cutoff, so their row count identifies a
+        # disclosure state within this annual batch (also for backward queries).
+        available = self._reports.filter(
+            (pl.col("create_date") < cutoff) & (pl.col("entrytime") < cutoff)
             & pl.col("forecast_np").is_finite()
-            & pl.col("author_id").is_not_null()
-        ).sort([*keys, "create_date", "entrytime", "report_id", "id"])
-         .unique(["tick", "author_id", "report_id"], keep="last", maintain_order=True))
-        recent = reports.filter(pl.col("create_date").dt.date() >= start)
-        covered = (recent.group_by("tick").agg(pl.col("report_id").n_unique().alias("n"))
-                   .filter(pl.col("n") >= params.min_reports).select("tick"))
-        return (reports.with_columns(
-            pl.col("forecast_np").shift(1).over(keys).alias("prior_np"),
-            pl.col("create_date").shift(1).over(keys).alias("prior_date"),
-        ).filter(
+            & pl.col("author_id").is_not_null() & pl.col("organ_id").is_not_null()
+        )
+        pair_key = (available.height, params.revision_limit)
+        if pair_key != self._pair_key:
+            reports = (available.sort([*keys, "create_date", "entrytime", "report_id", "id"])
+                .unique(["report_id", "tick", "organ_id", "author_id", "report_year"],
+                        keep="last", maintain_order=True))
+            self._pairs = (reports.with_columns(
+                pl.col("forecast_np").shift(1).over(keys).alias("prior_np"),
+                pl.col("create_date").shift(1).over(keys).alias("prior_date"),
+            ).filter(pl.col("prior_np").is_finite() & (pl.col("prior_np") != 0))
+             .with_columns(
+                ((pl.col("forecast_np") - pl.col("prior_np")) / pl.col("prior_np").abs())
+                .clip(-params.revision_limit, params.revision_limit).alias("afr")))
+            self._pair_key = pair_key
+        return (self._pairs.filter(
             (pl.col("create_date").dt.date() >= start)
-            & pl.col("prior_np").is_finite() & (pl.col("prior_np") != 0)
-        ).with_columns(
-            ((pl.col("forecast_np") - pl.col("prior_np"))
-             / pl.col("prior_np").abs())
-            .clip(-params.revision_limit, params.revision_limit).alias("afr")
-        ).join(covered, on="tick", how="semi"))
+            & (pl.col("create_date").dt.date() >= day - timedelta(days=params.max_history_days))
+            & (pl.col("prior_date").dt.date() >= day - timedelta(days=params.max_history_days))
+        ).filter(pl.col("afr").is_finite()
+                 & (pl.col("organ_id").n_unique().over("tick") >= params.min_institutions)))
 
     def calculate(self, asof, params, external=None):
         out = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
@@ -153,28 +153,23 @@ class PAFRFactor(FactorBase):
         close = self.localdata.load(params.close_field)
         p0, p1, p2 = (np.asarray(close[r, cols], dtype=np.float64) for r in (starts, ends, today))
         
-        benchmark_rows = np.searchsorted(self._index_dates, dates, side="right") - 1
-        benchmark = np.full(len(dates), np.nan)
-        ok = benchmark_rows >= 0
-        benchmark[ok] = self._index_close[benchmark_rows[ok]]
+        benchmark = self._benchmark
         b0, b1, b2 = benchmark[starts], benchmark[ends], benchmark[today]
 
         with np.errstate(divide="ignore", invalid="ignore"):
-            between = p1 / p0 - b1 / b0
-            post = p2 / p1 - b2 / b1
+            between = np.log(p1 / p0) - np.log(b1 / b0)
+            post = np.log(p2 / p1) - np.log(b2 / b1)
         valid = ((p0 > 0) & (p1 > 0) & (p2 > 0) & (b0 > 0) & (b1 > 0) & (b2 > 0) & np.isfinite(between) & np.isfinite(post))
         events = (events.with_columns(pl.Series("between", between), pl.Series("post", post))
                  .filter(pl.Series(valid)))
         if events.height < 3:
             return out
         
-        residual = _residual(events["afr"], events["between"])
-        residual = _residual(residual, events["post"])
-        weights = _time_weights(events["create_date"].to_numpy(), asof, params.half_life_days)
-        stock = (events.with_columns(pl.Series("residual", residual), pl.Series("weight", weights))
-                 .group_by("tick", "author_id").agg(
-                     ((pl.col("residual") * pl.col("weight")).sum()
-                      / pl.col("weight").sum()).alias("residual"))
+        residual = _residual(events["afr"], events.select("between", "post").to_numpy())
+        stock = (events.with_columns(pl.Series("residual", residual))
+                 .sort(["tick", "author_id", "create_date", "entrytime", "report_id", "id"])
+                 .unique(["tick", "author_id"], keep="last", maintain_order=True)
+                 .group_by("tick", "organ_id").agg(pl.col("residual").mean())
                  .group_by("tick").agg(pl.col("residual").mean()))
         positions = [self.axis._tick_positions[t] for t in stock["tick"]]
         out[positions] = stock["residual"].to_numpy()

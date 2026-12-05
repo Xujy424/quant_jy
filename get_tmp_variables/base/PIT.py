@@ -11,7 +11,6 @@ class FundamentalConfig:
     output_path: str
     asset: str = "stock"
     price_field: str = "d_essentials/close"
-    events_path: str | None = None
 
 
 def load_reports(connection, sql, end):
@@ -193,10 +192,6 @@ def update_fundamental(root, connection, config, sql, start=None, end=None):
         close = localdata.read(config.price_field, right-1, start_date=left)
         values = align_daily(pit, dates, axis.ticks, close)
         path = save_matrix(root, config, axis, values, left, right)
-        if config.events_path is not None:
-            event_path = Path(root) / config.asset / config.events_path
-            event_path.parent.mkdir(parents=True, exist_ok=True)
-            events.to_parquet(event_path, index=False)
         stats.update(coverage_statistics(values, close))
         stats.update(name=config.name, start=str(dates[0]), end=str(dates[-1]))
         return path, stats
