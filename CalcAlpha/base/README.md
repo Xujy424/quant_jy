@@ -1,6 +1,33 @@
 # 因子计算
 只继承 FactorBase，不再封装数据源。
 
+## TSSUE / AFSUE
+
+先运行 `python -m get_tmp_variables.net_profit`，按 ROE 相同的聚源 + PIT 流程生成
+`stock/fundamental/profit/net_profit.bin`（累计归母净利润，元），以及季度拆分所需的
+`events.parquet`。首次披露锁定，只允许窗口内首次有效补充；公告日严格早于交易日。
+公司业绩预告使用利润上下限均值，不从增长率推算缺失利润。
+分析师预测不在这里落盘；AFSUE 的 `fetch` 从朝阳永续查询并在内存缓存，实例需传入
+朝阳永续 `connection`。`forecast_np` 从万元转换为元。真实库字段和单位仍需验证。
+
+`TSSUEFactor(TSSUEConfig(), localdata=data)`：累计利润转单季利润 Q，令
+`D[t] = Q[t] - Q[t-4]`，计算 `(D[t] - mean(D[t-8:t])) / std(D[t-8:t], ddof=1)`。
+严格要求八个连续历史同比变化有效；缺失季度不跳过，分母为零时返回 NaN。
+
+`AFSUEFactor(AFSUEConfig(), localdata=data)`：默认取公告前 90 个自然日内每家机构
+最新的年度预测，报告日期和入库日期均须早于公告日。用预测横截面的均值 mu 和
+样本标准差 sigma 计算 `(Q - w*mu)/(w*sigma)`，至少需要两家机构且 sigma > 0。
+`variant=0` 时 w=1/4；`variant=1` 时取此前三个完整年度同季度利润占比的均值，
+十二个历史单季利润未全部为正则回退到 1/4。90 日窗口是实现参数，不是研报原文规定。
+
+两个因子均取当日已披露的最新报告期，在其公告时点匹配历史利润版本并锁定信号，
+避免后来修订回填。采用日频最新报告期，不复刻兴业报告第 9 页的月末多报告期混合。
+不进行排名或 tradable 过滤。批量 as-of 连接定位季度历史，事件信号按参数缓存，
+避免每日重复回归/聚合。方正报告的预期惯性不属于这两个 SUE 的定义，未额外加入。
+
+可直接运行 `python -m CalcAlpha.tssue` / `python -m CalcAlpha.afsue`；通过
+`main(root=..., start=..., end=..., save=...)` 指定数据目录和计算范围。
+
 - localdata：直接传入 DataPool，在 calculate 中通过 self.localdata.read(...) 使用。
 - fetch(asof, params)：仅用于聚源等外部数据，默认返回 None，本地因子不必实现。
 - calculate(asof, params, external=None)：计算因子，external 接收 fetch 返回的数据，可同时读取本地数据。

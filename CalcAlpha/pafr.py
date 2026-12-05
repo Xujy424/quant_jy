@@ -3,7 +3,7 @@
 Use the project's May FY rollover: FY2 is last year before May, this year after.
 Within 90 calendar days, regress event-level AFR on between-report excess returns,
 then regress the residual on post-report excess returns (CSI 500 benchmark).
-Average event residuals per analyst, then across analysts for each stock.
+Time-weight event residuals per analyst, then equally average analysts per stock.
 Report dates are available at day end; entrytime additionally gates availability.
 """
 from dataclasses import dataclass
@@ -28,6 +28,11 @@ class PAFRConfig:
     min_reports: int = 3
     revision_limit: float = 0.25
     close_field: str = "d_essentials/close_adj"
+    half_life_days: float = 45.0
+
+    def __post_init__(self):
+        if not np.isfinite(self.half_life_days) or self.half_life_days <= 0:
+            raise ValueError("half_life_days must be finite and positive")
 
 
 def _datetime(column):
@@ -36,6 +41,12 @@ def _datetime(column):
         text.str.to_datetime("%Y-%m-%d %H:%M:%S%.f", strict=False),
         text.str.to_datetime("%Y-%m-%d", strict=False),
     ).alias(column)
+
+def _time_weights(report_dates, asof, half_life_days):
+    """Exponential decay in calendar days; normalize within each analyst later."""
+    ages = (np.datetime64(pd.Timestamp(asof).date(), "D")
+            - np.asarray(report_dates, dtype="datetime64[D]")).astype(np.float64)
+    return np.exp2(-ages / half_life_days)
 
 def _residual(y, x):
     """Centered univariate OLS; constant regressors only remove the mean."""
@@ -159,8 +170,11 @@ class PAFRFactor(FactorBase):
         
         residual = _residual(events["afr"], events["between"])
         residual = _residual(residual, events["post"])
-        stock = (events.with_columns(pl.Series("residual", residual))
-                 .group_by("tick", "author_id").agg(pl.col("residual").mean())
+        weights = _time_weights(events["create_date"].to_numpy(), asof, params.half_life_days)
+        stock = (events.with_columns(pl.Series("residual", residual), pl.Series("weight", weights))
+                 .group_by("tick", "author_id").agg(
+                     ((pl.col("residual") * pl.col("weight")).sum()
+                      / pl.col("weight").sum()).alias("residual"))
                  .group_by("tick").agg(pl.col("residual").mean()))
         positions = [self.axis._tick_positions[t] for t in stock["tick"]]
         out[positions] = stock["residual"].to_numpy()
