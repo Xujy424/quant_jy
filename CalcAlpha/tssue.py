@@ -1,4 +1,4 @@
-"""TSSUE：用历史同比利润增量估计漂移项和波动率的标准化盈余惊喜。"""
+"""TSSUE：历史盈利惊喜，联合剥离披露前后动量；收盘后计算。"""
 from dataclasses import dataclass
 from pathlib import Path
 import sys
@@ -83,6 +83,7 @@ class TSSUEFactor(FactorBase):
     def __init__(self, params, *, localdata, connection):
         super().__init__(params, localdata=localdata, connection=connection)
         self._events = {}
+        self._benchmark_year = None
 
     def fetch(self, asof, params):
         year = pd.Timestamp(asof).year
@@ -148,12 +149,58 @@ class TSSUEFactor(FactorBase):
             .filter(pl.col("priority") == pl.col("_priority")).drop("_priority"))
         # 先计算全部有效披露事件，最后才筛选日频最新值。
         profit = quarterly_history(reports, params.history_quarters + 5)
-        self._events[key] = reports.with_columns(
-            pl.Series("value", standardized_surprise(profit)))
+        self._events[key] = reports.select(
+            "tick", "period", "priority", "publish_date", "id"
+        ).with_columns(pl.Series("value", standardized_surprise(profit)))
         return latest_events(self._events[key], asof)
 
     def calculate(self, asof, params, external=None):
-        return align(self.axis, external, external["value"].to_numpy())
+        # 保留事件级利润缓存，日频只更新动量和截面回归；信号最早次日执行。
+        out = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
+        if external.is_empty():
+            return out
+        day = pd.Timestamp(asof)
+        if self._benchmark_year != day.year:
+            index = pl.read_database(f"""
+                SELECT q.TradingDay day, q.ClosePrice close_price
+                FROM QT_IndexQuote q JOIN SecuMain s ON q.InnerCode=s.InnerCode
+                WHERE s.SecuCode='000905' AND s.SecuCategory=4
+                  AND q.TradingDay<'{day.year + 1}-01-01'
+                ORDER BY q.TradingDay
+            """, self.connection, infer_schema_length=None)
+            rows = np.searchsorted(index["day"].cast(pl.Date).to_numpy(),
+                                   self.axis.trade_dates, side="right") - 1
+            self._benchmark = np.full(len(rows), np.nan)
+            valid = rows >= 0
+            self._benchmark[valid] = index["close_price"].cast(pl.Float64).to_numpy()[rows[valid]]
+            self._benchmark_year = day.year
+
+        dates = self.axis.trade_dates
+        today = self.axis.date_position(asof)
+        starts = np.searchsorted(dates, external["publish_date"].to_numpy(), side="right") - 1
+        cols = np.array([self.axis._tick_positions.get(t, -1) for t in external["tick"]], dtype=np.intp)
+        values = external["value"].to_numpy()
+        valid = (cols >= 0) & (starts >= 60) & (starts <= today) & np.isfinite(values)
+        cols, starts, values = cols[valid], starts[valid], values[valid]
+        valid = self.localdata.load("basic/tradable_t")[today, cols] == 1
+        cols, starts, values = cols[valid], starts[valid], values[valid]
+        if len(values) <= 3:
+            return out
+        close = self.localdata.load("d_essentials/close_adj")
+        benchmark = self._benchmark
+        # 非交易日披露向前映射；两段收益均不读取 T 日之后的行情。
+        with np.errstate(divide="ignore", invalid="ignore"):
+            before = np.log(close[starts, cols] / close[starts - 60, cols]) - np.log(benchmark[starts] / benchmark[starts - 60])
+            after = np.log(close[today, cols] / close[starts, cols]) - np.log(benchmark[today] / benchmark[starts])
+        valid = np.isfinite(before) & np.isfinite(after)
+        cols, values, before, after = (
+            v[valid] for v in (cols, values, before, after))
+        if len(values) <= 3:
+            return out
+        # 仅在可交易截面联合剥离两段动量；变换、中性化和标准化交给检测框架。
+        x = np.column_stack((np.ones(len(values)), before, after))
+        out[cols] = values - x @ np.linalg.lstsq(x, values, rcond=None)[0]
+        return out
 
 
 
