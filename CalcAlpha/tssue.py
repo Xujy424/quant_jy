@@ -1,4 +1,4 @@
-"""TSSUE: seasonal random walk with drift estimated from eight prior changes."""
+"""TSSUE：用历史同比利润增量估计漂移项和波动率的标准化盈余惊喜。"""
 from dataclasses import dataclass
 from pathlib import Path
 import sys
@@ -15,34 +15,36 @@ from CalcAlpha.base.run import run_history
 
 
 def latest_events(events, asof):
-    """Use the latest PIT period, strictly after the disclosure date like ROE."""
+    """按当日可得信息取最新报告期，披露次日起生效，与 ROE 一致。"""
     return (events.filter(pl.col("publish_date") < pd.Timestamp(asof).date())
             .sort(["tick", "period", "priority", "publish_date", "id"])
             .unique("tick", keep="last", maintain_order=True))
 
 
 def quarterly_history(events, quarters):
-    """Each row is one event's PIT single-quarter history, oldest to newest.
+    """逐事件生成披露时可得的单季度利润历史，按从旧到新排列。
 
-    Match each cumulative value to its version available at that target's
-    disclosure, using a grouped as-of join rather than a daily dense panel.
-    One extra cumulative quarter is needed to difference the oldest quarter.
+    按股票、报告期向后匹配披露日可得的累计利润版本，避免引入后续修订。
+    多取一期累计利润，用于差分得到最早一期单季利润。
     """
     if events.is_empty():
         return np.empty((0, quarters))
+    # 展开历史季度，并用临时行号恢复原事件顺序。
     requests = (events.select("tick", "period", "publish_date").with_row_index("event")
                 .with_columns(pl.int_ranges(pl.col("period") - quarters,
                                             pl.col("period") + 1).alias("lookup"))
                 .explode("lookup").drop("period").rename({"lookup": "period"})
                 .with_columns(pl.col("period").cast(events.schema["period"])))
-    # Input has already been cleaned to one effective version per disclosure date.
+    # 输入已按股票、报告期、披露日清洗为唯一有效版本。
     source = events.select("tick", "period", "publish_date", "profit").sort("publish_date")
+    # 只匹配不晚于本事件披露日的版本，缺失季度保留为空。
     matched = (requests.sort("publish_date").join_asof(
         source, on="publish_date", by=["tick", "period"],
         strategy="backward", check_sortedness=False)
         .sort(["event", "period"]))
     cumulative = matched["profit"].to_numpy().reshape(-1, quarters + 1)
     periods = matched["period"].to_numpy().reshape(-1, quarters + 1)[:, 1:]
+    # 一季度累计值即单季利润，其余季度用相邻累计值差分。
     return np.where(periods % 4 == 0, cumulative[:, 1:],
                     cumulative[:, 1:] - cumulative[:, :-1])
 
@@ -64,7 +66,8 @@ class TSSUEConfig:
 
 
 def standardized_surprise(profit):
-    """Require every historical quarter; sample std excludes the current change."""
+    """要求各期利润完整，用不含当期增量的历史均值和样本标准差标准化。"""
+    # 单季利润减去年同季利润，历史样本不包含本期同比增量。
     changes = profit[:, 4:] - profit[:, :-4]
     history = changes[:, :-1]
     scale = history.std(axis=1, ddof=1)
@@ -86,9 +89,12 @@ class TSSUEFactor(FactorBase):
         key = (year, params)
         if key in self._events:
             return latest_events(self._events[key], asof)
-        # Load a calendar-year batch; every calculation still uses its own PIT date.
+        # 按自然年批量取数并缓存；各事件仍以自身披露日为截止日。
         cutoff = pd.Timestamp(year + 1, 1, 1).date()
         start = pd.Timestamp(year - 6, 1, 1).date()
+        # 合并普通财报、科创板财报、快报与预告，优先级为 2、2、1、0。
+        # 财报限定合并、调整及完整标志；证券限定股票及市场代码 83、90。
+        # 预告取归母净利润预测上下限均值；报告期回溯六年，披露早于下一年。
         sql = f"""
             SELECT f.ID id, s.SecuCode tick, f.EndDate end_date,
                    f.InfoPublDate publish_date, f.NPParentCompanyOwners profit, 2 priority
@@ -122,20 +128,25 @@ class TSSUEFactor(FactorBase):
               AND s.SecuCategory=1 AND s.SecuMarket IN (83,90)
         """
         reports = (pl.read_database(sql, self.connection, infer_schema_length=None)
+            # 统一六位证券代码、日期和利润数值类型。
             .with_columns(pl.col("tick").cast(pl.String).str.strip_chars().str.zfill(6),
                           pl.col("end_date", "publish_date").cast(pl.Datetime).dt.date(),
                           pl.col("profit").cast(pl.Float64))
+            # 排除无效利润、空代码或披露日，仅保留季度末月份对应报告。
             .filter(pl.col("profit").is_finite() & pl.col("tick").is_not_null()
                     & (pl.col("publish_date") < cutoff)
                     & pl.col("publish_date").is_not_null()
                     & pl.col("end_date").dt.month().is_in([3,6,9,12]))
+            # 将报告期编码为连续季度编号，便于回溯和同比匹配。
             .with_columns((pl.col("end_date").dt.year()*4
                            + pl.col("end_date").dt.month()//3-1).cast(pl.Int32).alias("period"))
+            # 同日同报告期按来源优先级、记录编号保留最后一条。
             .sort(["tick", "period", "publish_date", "priority", "id"])
             .unique(["tick", "period", "publish_date"], keep="last", maintain_order=True)
+            # 高优先级来源出现后，剔除随后披露的低优先级来源。
             .with_columns(pl.col("priority").cum_max().over(["tick", "period"]).alias("_priority"))
             .filter(pl.col("priority") == pl.col("_priority")).drop("_priority"))
-        # Compute every disclosure event before selecting the daily latest value.
+        # 先计算全部有效披露事件，最后才筛选日频最新值。
         profit = quarterly_history(reports, params.history_quarters + 5)
         self._events[key] = reports.with_columns(
             pl.Series("value", standardized_surprise(profit)))

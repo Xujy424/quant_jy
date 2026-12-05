@@ -1,9 +1,8 @@
-"""PAFR: joint log-momentum removal, latest analyst view, equal institutions.
+"""PAFR：联合剔除对数动量，保留分析师最新观点，再按机构等权汇总。
 
-Use annual forecasts for each report's publication year. Pair reports within
-183 calendar days and retain revisions from the latest 90 days. Publication
-and non-null entrytime must both be available by the signal day's end.
-Momentum benchmark: actual CSI 500 price index (000905).
+采用发布当年的全年利润预测，默认在当日回溯 183 个自然日配对，
+保留最近 90 日调整；发布和非空入库时间均须在信号日结束前可得。
+动量基准采用中证 500 实际价格指数（000905）。
 """
 from dataclasses import dataclass
 from datetime import timedelta
@@ -39,7 +38,7 @@ def _datetime(column):
     ).alias(column)
 
 def _residual(y, x):
-    """Joint OLS with an intercept; lstsq also handles collinear regressors."""
+    """带截距联合回归，最小二乘可处理共线性，样本不足返回原值。"""
     y, x = np.asarray(y, dtype=np.float64), np.asarray(x, dtype=np.float64)
     if len(y) <= x.shape[1] + 1:
         return y.copy()
@@ -57,12 +56,14 @@ class PAFRFactor(FactorBase):
         self._range = None
 
     def fetch(self, asof, params):
-        """Cache annual query ranges; enforce daily PIT cutoffs before pairing."""
+        """缓存年度原始数据，先按每日可得时间筛选，再配对预测报告。"""
         day = pd.Timestamp(asof).date()
         year = day.year
         if self._range != (year, params.max_history_days):
             end = day.replace(month=12, day=31)
             history_start = day.replace(month=1, day=1) - timedelta(days=params.max_history_days)
+            # 读取当年全年预测并连接作者，向年初之前扩展历史窗口供配对。
+            # 仅保留预测非空、可靠性至少为 5 或缺失的记录。
             sql = f"""
                 SELECT f.id, f.report_id, f.stock_code, f.organ_id, ra.author_id, f.report_year,
                        f.create_date, f.entrytime, f.forecast_np
@@ -81,7 +82,7 @@ class PAFRFactor(FactorBase):
                 _datetime("create_date"), _datetime("entrytime"),
                 pl.col("forecast_np").cast(pl.Float64, strict=False),
             )
-            # Actual CSI 500 index levels, not an average of stock prices.
+            # 读取中证 500 实际价格指数作为动量基准。
             sql = f"""
                 SELECT q.TradingDay AS day, q.ClosePrice AS close_price
                 FROM QT_IndexQuote q JOIN SecuMain s ON q.InnerCode=s.InnerCode
@@ -92,6 +93,7 @@ class PAFRFactor(FactorBase):
             index = pl.read_database(sql, self.benchmark_connection, infer_schema_length=None)
             index_dates = index["day"].cast(pl.Date).to_numpy()
             index_close = index["close_price"].cast(pl.Float64).to_numpy()
+            # 每个本地交易日匹配不晚于当日的最新指数收盘价。
             benchmark_rows = np.searchsorted(index_dates, self.axis.trade_dates, side="right") - 1
             self._benchmark = np.full(len(benchmark_rows), np.nan)
             valid = benchmark_rows >= 0
@@ -102,8 +104,9 @@ class PAFRFactor(FactorBase):
         cutoff = pd.Timestamp(day + timedelta(days=1)).to_pydatetime()
         start = day - timedelta(days=params.lookback_days)
         keys = ["tick", "author_id", "report_year"]
-        # Available sets are nested by cutoff, so their row count identifies a
-        # disclosure state within this annual batch (also for backward queries).
+        # 固定年度批次内，可用集合随截止日单调扩张，行数可标识其状态。
+        # 行数和截尾参数未变时复用配对结果，倒序查询同样适用。
+        # 发布和入库须在当日结束前，排除无效利润及缺失作者、机构。
         available = self._reports.filter(
             (pl.col("create_date") < cutoff) & (pl.col("entrytime") < cutoff)
             & pl.col("forecast_np").is_finite()
@@ -111,9 +114,12 @@ class PAFRFactor(FactorBase):
         )
         pair_key = (available.height, params.revision_limit)
         if pair_key != self._pair_key:
+            # 按股票、作者、财年排序，同报告同作者保留最新入库版本。
             reports = (available.sort([*keys, "create_date", "entrytime", "report_id", "id"])
                 .unique(["report_id", "tick", "organ_id", "author_id", "report_year"],
                         keep="last", maintain_order=True))
+            # 配对同一作者同财年的上一份预测，前值须有效且非零。
+            # 调整率以原预测绝对值为分母，并对极值进行截尾。
             self._pairs = (reports.with_columns(
                 pl.col("forecast_np").shift(1).over(keys).alias("prior_np"),
                 pl.col("create_date").shift(1).over(keys).alias("prior_date"),
@@ -122,6 +128,8 @@ class PAFRFactor(FactorBase):
                 ((pl.col("forecast_np") - pl.col("prior_np")) / pl.col("prior_np").abs())
                 .clip(-params.revision_limit, params.revision_limit).alias("afr")))
             self._pair_key = pair_key
+        # 当前报告限制在调整窗口内，配对两端均须在当日历史窗口内。
+        # 按每只股票有效调整记录统计机构数，达到门槛后保留。
         return (self._pairs.filter(
             (pl.col("create_date").dt.date() >= start)
             & (pl.col("create_date").dt.date() >= day - timedelta(days=params.max_history_days))
@@ -135,12 +143,14 @@ class PAFRFactor(FactorBase):
         if events.is_empty():
             return out
         
+        # 剔除本地股票轴以外的证券。
         cols = np.array([self.axis._tick_positions.get(t, -1) for t in events["tick"]])
         keep = cols >= 0
         events, cols = events.filter(pl.Series(keep)), cols[keep]
         if events.is_empty():
             return out
         
+        # 报告日期映射至当日或之前最近交易日，并检查日期范围。
         dates = self.axis.trade_dates
         starts = np.searchsorted(dates, events["prior_date"].to_numpy().astype("datetime64[D]"), side="right") - 1
         ends = np.searchsorted(dates, events["create_date"].to_numpy().astype("datetime64[D]"), side="right") - 1
@@ -156,15 +166,19 @@ class PAFRFactor(FactorBase):
         benchmark = self._benchmark
         b0, b1, b2 = benchmark[starts], benchmark[ends], benchmark[today]
 
+        # 分别计算两次预测之间、最新预测至当日的相对指数对数收益。
         with np.errstate(divide="ignore", invalid="ignore"):
             between = np.log(p1 / p0) - np.log(b1 / b0)
             post = np.log(p2 / p1) - np.log(b2 / b1)
+        # 价格须为正且两段收益有限，剩余事件少于三条时返回空值。
         valid = ((p0 > 0) & (p1 > 0) & (p2 > 0) & (b0 > 0) & (b1 > 0) & (b2 > 0) & np.isfinite(between) & np.isfinite(post))
         events = (events.with_columns(pl.Series("between", between), pl.Series("post", post))
                  .filter(pl.Series(valid)))
         if events.height < 3:
             return out
         
+        # 对全部有效事件联合回归剔除动量，再保留每位作者最新残差。
+        # 先在机构内平均作者残差，再对机构等权平均。
         residual = _residual(events["afr"], events.select("between", "post").to_numpy())
         stock = (events.with_columns(pl.Series("residual", residual))
                  .sort(["tick", "author_id", "create_date", "entrytime", "report_id", "id"])
