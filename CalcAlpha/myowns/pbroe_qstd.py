@@ -1,7 +1,7 @@
-"""PB—ROE 变化的行业分位估值：默认比较 63 个交易日前。
+"""行业 PB—ROE 分位估值：正值表示相对便宜。
 
-保留原 10%、50%、90% 分位拟合、行业收缩和预测排序规则。
-当期行业决定分组；分位间距不超过 1e-8 时保留 NaN。
+保留原 19 个分位点、全市场到行业的收缩、逐股预测排序及分母下限。
+只读取当日数据；Numba 首次调用需要编译，后续调用复用编译缓存。
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,21 +14,17 @@ if __package__ in (None, ""):
 from CalcAlpha.base.core import FactorBase
 from CalcAlpha.base.run import run_history
 
+
 @dataclass(frozen=True)
-class DeltaPBROEConfig:
+class PBROEConfig:
     pb_field: str = "fundamental/valuation/pb_lf"
     roe_field: str = "fundamental/profit/roe_ttm"
     industry_field: str = "industry/industry"
-    lag: int = 63
-
-    def __post_init__(self):
-        if not isinstance(self.lag, (int, np.integer)) or isinstance(self.lag, bool) or self.lag < 1:
-            raise ValueError("lag 必须为正整数交易日数")
 
 
 @njit(cache=True)
 def _loss_gradient(x, y, a, b, q, e):
-    """平滑分位损失及其梯度、Hessian，与原求解步骤一致。"""
+    """平滑分位损失及其梯度、Hessian；不启用 fastmath。"""
     f = g0 = g1 = h00 = h01 = h11 = 0.0
     for i in range(len(x)):
         r = y[i] - a - b * x[i]
@@ -105,7 +101,62 @@ def _fit_industry(x, y, q, a0, b0, la, lb):
     return (a, b)
 
 @njit(cache=True)
-def _daily_qstd(pb, prior_pb, roe, prior_roe, industry):
+def _daily_qstd(pb, roe, industry):
+    """不足 100 个有效 PB/ROE 样本时不拟合，行业代码保持原 0—30。"""
+    out = np.full(pb.shape, np.nan, dtype=np.float32)
+    ok = np.isfinite(pb) & (pb > 0) & np.isfinite(roe)
+    ids = np.flatnonzero(ok)
+    if len(ids) < 100:
+        return out
+    xx = roe[ok].astype(np.float64)
+    y = np.log(pb[ok].astype(np.float64))
+    g = industry[ok]
+    lo, hi = np.quantile(xx, np.array([0.01, 0.99]))
+    x = np.minimum(np.maximum(xx, lo), hi)
+    x = (x - np.median(x)) / max(x.std(), 1e-06)
+    base = np.empty((19, 2))
+    a, b = (np.median(y), 0.0)
+    for j in range(19):
+        a, b = _fit_global(x, y, (j + 1) / 20, a, b)
+        base[j, 0], base[j, 1] = (a, b)
+    for h in range(31):
+        loc = np.flatnonzero(g == h)
+        if len(loc) == 0:
+            continue
+        xh, yh = (x[loc], y[loc])
+        coef = np.empty((19, 2))
+        for j in range(19):
+            a, b = _fit_industry(xh, yh, (j + 1) / 20, base[j, 0], base[j, 1], 5.0, 10.0)
+            coef[j, 0], coef[j, 1] = (a, b)
+        for k in range(len(loc)):
+            pred = np.sort(coef[:, 0] + xh[k] * coef[:, 1])
+            out[ids[loc[k]]] = (pred[9] - yh[k]) / max(pred[17] - pred[1], 1e-08)
+    return out
+
+
+class PBROEQSTD(FactorBase):
+    name = "pbroe_qstd"
+
+    def calculate(self, asof, params, external=None):
+        row = self.axis.date_position(asof)
+        pb = self.localdata.read(params.pb_field, row)
+        roe = self.localdata.read(params.roe_field, row)
+        industry = self.localdata.read(params.industry_field, row)
+        return _daily_qstd(pb, roe, industry)
+
+
+
+@dataclass(frozen=True)
+class DeltaPBROEConfig(PBROEConfig):
+    lag: int = 63
+
+    def __post_init__(self):
+        if not isinstance(self.lag, (int, np.integer)) or isinstance(self.lag, bool) or self.lag < 1:
+            raise ValueError("lag 必须为正整数交易日数")
+
+
+@njit(cache=True)
+def _daily_delta_qstd(pb, prior_pb, roe, prior_roe, industry):
     """只拟合一个交易日，避免构造和复制整段历史矩阵。"""
     out = np.full(pb.shape, np.nan, np.float32)
     valid = (np.isfinite(pb) & (pb > 0) & np.isfinite(prior_pb) & (prior_pb > 0)
@@ -140,6 +191,7 @@ def _daily_qstd(pb, prior_pb, roe, prior_roe, industry):
                 out[ids[loc[k]]] = (prediction[1] - yh[k]) / spread
     return out
 
+
 class DeltaPBROEQSTD(FactorBase):
     name = "delta_pbroe_qstd"
 
@@ -152,15 +204,23 @@ class DeltaPBROEQSTD(FactorBase):
         roe = self.localdata.read(params.roe_field, row)
         prior_roe = self.localdata.read(params.roe_field, row - params.lag)
         industry = self.localdata.read(params.industry_field, row)
-        return _daily_qstd(pb, prior_pb, roe, prior_roe, industry)
+        return _daily_delta_qstd(pb, prior_pb, roe, prior_roe, industry)
 
 
-def main(root=None):
+
+def main(root=None, start="2010-01-01", end="2026-09-30", *, save=True):
+    """Calculate and save both PB-ROE factors."""
     from GetData import DataPool
     from UpdateData.config import ROOT
     with DataPool(ROOT if root is None else root, asset="stock") as localdata:
-        factor = DeltaPBROEQSTD(DeltaPBROEConfig(), localdata=localdata)
-        return run_history(factor, "2010-01-01", "2026-09-30", save=True)
+        results = {}
+        for factor_cls, params in (
+            (PBROEQSTD, PBROEConfig()),
+            (DeltaPBROEQSTD, DeltaPBROEConfig()),
+        ):
+            factor = factor_cls(params, localdata=localdata)
+            results[factor.name] = run_history(factor, start, end, save=save)
+        return results
 
 
 if __name__ == "__main__":
