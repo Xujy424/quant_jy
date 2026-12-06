@@ -220,7 +220,7 @@ class TSSUEFactor(FactorBase):
             ])
         return latest_events(self._events[key], asof)
 
-    def calculate(self, asof, params, external=None):
+    def calculate(self, asof, params, external=None, *, half_pos=np.inf, half_neg=np.inf, decay_stage="before"):
         # 保留事件级利润缓存，日频只更新动量和截面回归；信号最早次日执行。
         out = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
         if external.is_empty():
@@ -246,9 +246,10 @@ class TSSUEFactor(FactorBase):
         starts = np.searchsorted(dates, external["publish_date"].to_numpy(), side="right") - 1
         cols = np.array([self.axis._tick_positions.get(t, -1) for t in external["tick"]], dtype=np.intp)
         values = external["value"].to_numpy()
-        # 原始 SUE 按披露后自然日数衰减，半衰期12天，再剥离联合动量。
+        # 按原始 SUE 的符号选择自然日半衰期；inf 表示不衰减。
         age = (np.datetime64(day.date()) - external["publish_date"].to_numpy()).astype("timedelta64[D]").astype(float)
-        values = values * np.exp2(-age / 12)
+        if decay_stage == "before":
+            values = decay_signal(values, age, half_pos, half_neg)
         valid = (cols >= 0) & (starts >= 60) & (starts <= today) & np.isfinite(values)
         cols, starts, values = cols[valid], starts[valid], values[valid]
         valid = self.localdata.load("basic/tradable_t")[today, cols] == 1
@@ -268,7 +269,15 @@ class TSSUEFactor(FactorBase):
             return out
         # 仅在可交易截面联合剥离两段动量；变换、中性化和标准化交给检测框架。
         x = np.column_stack((np.ones(len(values)), before, after))
-        out[cols] = values - x @ np.linalg.lstsq(x, values, rcond=None)[0]
+        residual = values - x @ np.linalg.lstsq(x, values, rcond=None)[0]
+        if decay_stage == "after":
+            # cols 与 age 原始顺序可能不同；从有效事件索引重新取得披露年龄。
+            ages = np.full(self.axis.tick_count, np.nan)
+            all_cols = np.array([self.axis._tick_positions.get(t, -1) for t in external["tick"]], dtype=np.intp)
+            known = all_cols >= 0
+            ages[all_cols[known]] = age[known]
+            residual = decay_signal(residual, ages[cols], half_pos, half_neg)
+        out[cols] = residual
         return out
 
 
@@ -276,15 +285,32 @@ class TSSUEFactor(FactorBase):
 
 # -------- 一键实验：复用年度 PIT 数据及每日行情 --------
 INDUSTRY_FIELD = "industry/industry"
-MARKET_CAP_FIELD = "basic/market_cap"  # 若本地字段不同，修改此处或命令行参数
+MARKET_CAP_FIELD = "d_essentials/circ_mv"  # 若本地字段不同，修改此处或命令行参数
 
 
 def configs_for_test():
-    return [TSSUEConfig(scale_method="std"),
-            *[TSSUEConfig(scale_method=m, scale_floor=l)
-              for m in ("floor", "ridge", "l4", "add", "mad_ridge")
-              for l in (.01, .05, .10)],
-            TSSUEConfig(scale_method="shrink"), TSSUEConfig(scale_method="rms")]
+    return [TSSUEConfig(scale_method="std"), TSSUEConfig(scale_method="ridge", scale_floor=.05)]
+
+
+def decay_signal(values, age, hp, hn):
+    """按输入信号符号选择自然日半衰期；inf 表示无衰减。"""
+    return values * np.exp2(-age / np.where(values >= 0, hp, hn))
+
+
+def decay_cases(configs, asymmetric=True):
+    pairs = [(h, h) for h in (6, 12, 24, 45)]
+    if asymmetric:
+        pairs += [(6, 12), (12, 6), (12, 24), (24, 12),
+                  (np.inf, 12), (12, np.inf), (24, np.inf), (np.inf, 24)]
+    def label(h):
+        return "none" if np.isinf(h) else str(h)
+    cases = []
+    for c in configs:
+        cases.append((f"{variant_name(c)}_none", c, np.inf, np.inf, "before"))
+        for stage in ("before", "after"):
+            for hp, hn in pairs:
+                cases.append((f"{variant_name(c)}_{stage}_p{label(hp)}_n{label(hn)}", c, hp, hn, stage))
+    return cases
 
 
 def variant_name(p):
@@ -333,7 +359,7 @@ def group_stats(alpha, ret, groups=10):
     valid = np.flatnonzero(np.isfinite(alpha))
     result = np.full(groups, np.nan)
     if len(valid) < groups:
-        return result, np.nan, np.nan, np.nan
+        return result, np.nan, np.nan, np.nan, np.nan, np.nan
     ordered = valid[np.argsort(alpha[valid], kind="stable")]
     for i, idx in enumerate(np.array_split(ordered, groups)):
         r = ret[idx]
@@ -344,7 +370,10 @@ def group_stats(alpha, ret, groups=10):
     a, r = pd.Series(alpha[mask]), pd.Series(ret[mask])
     ic = a.corr(r) if len(a) > 2 and a.nunique() > 1 and r.nunique() > 1 else np.nan
     rankic = a.rank().corr(r.rank()) if np.isfinite(ic) else np.nan
-    return result - benchmark, .5 * (result[-1] - result[0]), ic, rankic
+    def side_ic(sign):
+        sub = a > 0 if sign > 0 else a < 0
+        return a[sub].corr(r[sub]) if sub.sum() > 2 and a[sub].nunique() > 1 and r[sub].nunique() > 1 else np.nan
+    return result - benchmark, .5 * (result[-1] - result[0]), ic, rankic, side_ic(1), side_ic(-1)
 
 
 def performance(r):
@@ -363,23 +392,38 @@ def performance(r):
 
 
 def run_experiment(root=None, start="2021-10-01", end="2026-09-30", *,
-                   output="tssue_experiment", industry_field=INDUSTRY_FIELD,
-                   market_cap_field=MARKET_CAP_FIELD, common_sample=True):
+                   output="tssue_asymmetric_experiment", industry_field=INDUSTRY_FIELD,
+                   market_cap_field=MARKET_CAP_FIELD, common_sample=True, asymmetric=True):
     from GetData import DataPool
     from UpdateData.config import ROOT, get_jy_conn
+    import matplotlib
+    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     configs = configs_for_test()
-    names = [variant_name(c) for c in configs]
+    cases = decay_cases(configs, asymmetric)
+    names = [case[0] for case in cases]
+    denom_names = [variant_name(c) for c in configs]
     output = Path(output); output.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([(n, variant_name(c), hp, hn, stage) for n,c,hp,hn,stage in cases],
+                 columns=["version","denominator","half_pos","half_neg","stage"]).to_csv(output/"cases.csv", index=False)
     connection = get_jy_conn()
     records = {n: [] for n in names}
     try:
         with DataPool(ROOT if root is None else root, asset="stock") as data:
             factor = ExperimentFactor(configs, localdata=data, connection=connection)
             dates = np.asarray(factor.axis.trade_dates, dtype="datetime64[D]")
-            close = data.load("d_essentials/close_adj")
-            industry = data.load(industry_field)
-            cap = data.load(market_cap_field)
+            # load() 返回包含预留行列的物理矩阵；read() 返回有效轴视图。
+            def valid_field(field):
+                arr = data.read(field, end_date=factor.axis.date_count - 1,
+                                start_date=0, copy=False)
+                expected = (factor.axis.date_count, factor.axis.tick_count)
+                if arr.shape != expected:
+                    raise ValueError(f"{field}: shape {arr.shape}, expected {expected}")
+                return arr
+
+            close = valid_field("d_essentials/close_adj")
+            industry = valid_field(industry_field)
+            cap = valid_field(market_cap_field)
             rows = np.flatnonzero((dates >= np.datetime64(start)) & (dates <= np.datetime64(end)))
             rows = rows[(rows+2 < len(dates)) & (dates[np.minimum(rows+2,len(dates)-1)] <= np.datetime64(end))]
             if not len(rows):
@@ -388,11 +432,11 @@ def run_experiment(root=None, start="2021-10-01", end="2026-09-30", *,
                 day = pd.Timestamp(dates[t])
                 events = factor.fetch_all(day)
                 if common_sample and not events.is_empty():
-                    events = events.filter(pl.all_horizontal([pl.col(n).is_finite() for n in names]))
+                    events = events.filter(pl.all_horizontal([pl.col(n).is_finite() for n in denom_names]))
                 raw = []
-                for n in names:
-                    e = events.with_columns(pl.col(n).alias("value"))
-                    raw.append(factor.calculate(day, configs[0], e))
+                for n, config, hp, hn, stage in cases:
+                    e = events.with_columns(pl.col(variant_name(config)).alias("value"))
+                    raw.append(factor.calculate(day, config, e, half_pos=hp, half_neg=hn, decay_stage=stage))
                 raw = np.asarray(raw, dtype=float)
                 # 对照实验默认所有版本共用有效股票池。
                 if common_sample:
@@ -404,29 +448,65 @@ def run_experiment(root=None, start="2021-10-01", end="2026-09-30", *,
                 ret[~np.isfinite(ret)] = np.nan
                 for n, v in zip(names, raw):
                     alpha = preprocess(v, np.asarray(industry[t]), np.asarray(cap[t], dtype=float))
-                    g, ls, ic, ric = group_stats(alpha, ret)
-                    records[n].append([day, *g, ls, ic, ric, np.isfinite(alpha).mean()])
+                    g, ls, ic, ric, pic, nic = group_stats(alpha, ret)
+                    records[n].append([day, *g, ls, ic, ric, pic, nic, np.isfinite(alpha).mean()])
     finally:
         connection.close(); get_jy_conn.cache_clear()
-    stats, curves = [], {}
+    stats, curves, group_totals, long_curves, short_curves = [], {}, {}, {}, {}
+    annual = []
     for n, rec in records.items():
         gcols = [f"G{i}" for i in range(1,11)]
-        df = pd.DataFrame(rec, columns=["date", *gcols, "LS", "IC", "RankIC", "coverage"]).set_index("date")
+        df = pd.DataFrame(rec, columns=["date", *gcols, "LS", "IC", "RankIC", "PosIC", "NegIC", "coverage"]).set_index("date")
         df.to_csv(output/f"daily_{n}.csv")
+        for year, sub in df.groupby(df.index.year):
+            annual.append(dict(version=n, year=year, **performance(sub.LS),
+                               G1=sub.G1.sum(min_count=1), G10=sub.G10.sum(min_count=1)))
         fig, ax = plt.subplots(figsize=(11,5))
         df[gcols].cumsum().plot(ax=ax)
         ax.set(title=f"TSSUE {n}: cumulative group excess returns", ylabel="Cumulative excess return")
         fig.tight_layout(); fig.savefig(output/f"groups_{n}.png", dpi=160); plt.close(fig)
         curves[n] = (1+df.LS).cumprod()
+        group_totals[n] = df[gcols].sum(min_count=1)
+        long_curves[n] = (.5 * df.G10).cumsum()
+        short_curves[n] = (-.5 * df.G1).cumsum()
         ric = df.RankIC
         stats.append(dict(version=n, **performance(df.LS), IC=df.IC.mean(), RankIC=ric.mean(),
                           RankICIR=ric.mean()/ric.std() if ric.std()>0 else np.nan,
+                          PosIC=df.PosIC.mean(), NegIC=df.NegIC.mean(),
+                          PosICIR=df.PosIC.mean()/df.PosIC.std() if df.PosIC.std()>0 else np.nan,
+                          NegICIR=df.NegIC.mean()/df.NegIC.std() if df.NegIC.std()>0 else np.nan,
+                          G1=df.G1.sum(min_count=1), G2=df.G2.sum(min_count=1),
+                          G10=df.G10.sum(min_count=1), G1_minus_G2=(df.G1-df.G2).sum(min_count=1),
+                          long_contribution=(.5*df.G10).sum(min_count=1),
+                          short_contribution=(-.5*df.G1).sum(min_count=1),
+                          monotonicity=pd.Series(np.arange(1,11), index=gcols).corr(group_totals[n], method="spearman"),
                           coverage=df.coverage.mean()))
     table = pd.DataFrame(stats).set_index("version").sort_values("sharpe", ascending=False)
     table.to_csv(output/"performance.csv")
+    pd.DataFrame(annual).to_csv(output/"annual_performance.csv", index=False)
     fig, ax = plt.subplots(figsize=(13,7)); pd.DataFrame(curves).plot(ax=ax)
-    ax.set(title="TSSUE denominator comparison: long-short NAV", ylabel="NAV")
+    ax.set(title="TSSUE denominator and decay: long-short NAV", ylabel="NAV")
     fig.tight_layout(); fig.savefig(output/"long_short.png", dpi=160); plt.close(fig)
+    totals = pd.DataFrame(group_totals).T
+    totals.to_csv(output/"group_totals.csv")
+    for filename, frame, title, ylabel in (
+        ("group_comparison.png", totals.T, "Cumulative excess by group", "Cumulative excess return"),
+        ("long_contribution.png", pd.DataFrame(long_curves), "Long leg (50%): cumulative excess contribution", "Contribution"),
+        ("short_contribution.png", pd.DataFrame(short_curves), "Short leg (50%): cumulative excess contribution", "Contribution"),
+    ):
+        fig, ax = plt.subplots(figsize=(13, 7))
+        frame.plot(ax=ax)
+        ax.set(title=title, ylabel=ylabel)
+        fig.tight_layout(); fig.savefig(output/filename, dpi=160); plt.close(fig)
+    for denom in denom_names:
+        for stage in ("before", "after"):
+            subset = [n for n in names if n == f"{denom}_none" or n.startswith(f"{denom}_{stage}_")]
+            for suffix, frame in (("ls", pd.DataFrame(curves)), ("groups", totals.T),
+                                  ("long", pd.DataFrame(long_curves)), ("short", pd.DataFrame(short_curves))):
+                fig, ax = plt.subplots(figsize=(13,7))
+                frame[subset].plot(ax=ax)
+                ax.set(title=f"TSSUE {denom} {stage}: {suffix}")
+                fig.tight_layout(); fig.savefig(output/f"compare_{denom}_{stage}_{suffix}.png", dpi=160); plt.close(fig)
     print(table.to_string()); return table
 
 
@@ -435,12 +515,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--start", default="2021-10-01")
     parser.add_argument("--end", default="2026-09-30")
-    parser.add_argument("--output", default="tssue_experiment")
+    parser.add_argument("--output", default="tssue_asymmetric_experiment")
     parser.add_argument("--industry-field", default=INDUSTRY_FIELD)
     parser.add_argument("--market-cap-field", default=MARKET_CAP_FIELD)
     parser.add_argument("--root", default=None)
     parser.add_argument("--native-coverage", action="store_true")
+    parser.add_argument("--symmetric-only", action="store_true", help="only test symmetric half-lives")
     args = parser.parse_args()
     run_experiment(root=args.root, start=args.start, end=args.end, output=args.output,
                    industry_field=args.industry_field, market_cap_field=args.market_cap_field,
-                   common_sample=not args.native_coverage)
+                   common_sample=not args.native_coverage, asymmetric=not args.symmetric_only)
