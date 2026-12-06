@@ -18,14 +18,14 @@ else:
     from SingleFactorTest.base.factorbase import FactorBase
 
 
-FACTOR_NAME = "smart_money"
+FACTOR_NAME = "tssue"
 CONSTRUCTION="longshort"  # 构建：long / short / longshort
 NORMALIZATION="factor"    # 归一化：equal / market_cap / factor
 TRANSFORM="asinh"       # 线性：softsign / piecewise / rank_gaussian / yeo_johnson / none
 NEURALIZE=True          # 行业市值中性化
 STANDARDIZE=True        # 标准化
 NUM_GROUPS=10           # 分组数
-DIRECTION=-1             # 因子方向
+DIRECTION=1             # 因子方向
 START = None                 # e.g. "2020-01-01"
 END = None                   # defaults to latest local trading date
 HISTORY_YEARS = 6

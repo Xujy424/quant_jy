@@ -180,6 +180,9 @@ class TSSUEFactor(FactorBase):
         starts = np.searchsorted(dates, external["publish_date"].to_numpy(), side="right") - 1
         cols = np.array([self.axis._tick_positions.get(t, -1) for t in external["tick"]], dtype=np.intp)
         values = external["value"].to_numpy()
+        # 原始 SUE 按披露后自然日数衰减，半衰期12天，再剥离联合动量。
+        age = (np.datetime64(day.date()) - external["publish_date"].to_numpy()).astype("timedelta64[D]").astype(float)
+        values = values * np.exp2(-age / 12)
         valid = (cols >= 0) & (starts >= 60) & (starts <= today) & np.isfinite(values)
         cols, starts, values = cols[valid], starts[valid], values[valid]
         valid = self.localdata.load("basic/tradable_t")[today, cols] == 1
