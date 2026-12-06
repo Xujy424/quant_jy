@@ -14,7 +14,7 @@ from CalcAlpha.base.core import FactorBase
 from CalcAlpha.base.run import run_history
 
 
-from CalcAlpha.tssue import latest_events, quarterly_history, align
+from CalcAlpha.myowns.tssue import latest_events, quarterly_history, align
 
 @dataclass(frozen=True)
 class AFSUEConfig:

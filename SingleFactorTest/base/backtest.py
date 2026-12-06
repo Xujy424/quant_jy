@@ -66,7 +66,7 @@ def simulate(
         rebalance_days=1):
     """T 日信号于 T+1 日执行；按执行价估值，收益使用 base.pct。"""
     dates, stocks = frame.index, frame.columns
-    target = frame.fillna(0).to_numpy(float)
+    target = frame.fillna(0).to_numpy(dtype=float, copy=True)
     rebalance = (np.arange(len(dates)) > 0) & ((np.arange(len(dates)) - 1) % rebalance_days == 0)
     for t in range(1, len(dates)):
         if not rebalance[t]:
