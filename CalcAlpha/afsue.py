@@ -1,4 +1,4 @@
-"""AFSUE（兴业称 ALSUE）：实际季度利润相对分析师一致预期的标准化偏离。"""
+"""AFSUE：历史季节性季度预期，RIDGE 5% 稳健标准化，机构等权。"""
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -18,30 +18,60 @@ from CalcAlpha.myowns.tssue import latest_events, quarterly_history, align
 
 @dataclass(frozen=True)
 class AFSUEConfig:
-    variant: int = 0
+    variant: int = 1
     forecast_days: int = 90
+    min_institutions: int = 3
+    ridge: float = 0.05
 
     def __post_init__(self):
-        if self.variant not in (0, 1) or self.forecast_days < 1:
-            raise ValueError("variant must be 0/1 and forecast_days must be positive")
+        if (self.variant not in (0, 1) or self.forecast_days < 1
+                or self.min_institutions < 3
+                or not np.isfinite(self.ridge) or self.ridge < 0):
+            raise ValueError("invalid AFSUE configuration")
 
 
 def seasonal_weights(profit, periods):
     """取前三个完整自然年中，同季度利润占全年利润的比例均值。
 
     历史十二季利润须全部有效且为正，否则采用 1/4。
-    输入为截至各事件报告期的连续十六季利润。
+    输入为截至各事件报告期前一季、公告日前已知的十五季单季利润。
     """
     weights = np.full(len(profit), 0.25)
     for quarter in range(4):
         rows = np.flatnonzero(periods % 4 == quarter)
-        # 上一自然年第四季度位于目标季度之前 quarter+1 个位置。
-        start = 16 - (quarter + 1) - 12
+        # 向前跳过本年已经过去的 quarter 个季度。
+        start = 15 - quarter - 12
         years = profit[rows, start:start + 12].reshape(-1, 3, 4)
         valid = np.isfinite(years).all(axis=(1, 2)) & (years > 0).all(axis=(1, 2))
         shares = years[valid, :, quarter] / years[valid].sum(axis=2)
         weights[rows[valid]] = shares.mean(axis=1)
     return weights
+
+
+def seasonal_history(reports):
+    """仅用目标公告日前已知的历史累计利润，差分得到前十五个单季利润。"""
+    requests = (reports.select("tick", "period", "publish_date").with_row_index("event")
+                .with_columns(pl.int_ranges(pl.col("period") - 16,
+                                             pl.col("period")).alias("lookup"))
+                .explode("lookup").drop("period").rename({"lookup": "period"})
+                .with_columns(pl.col("period").cast(reports.schema["period"]),
+                              pl.col("publish_date") - timedelta(days=1)))
+    source = reports.select("tick", "period", "publish_date", "profit").sort("publish_date")
+    matched = (requests.sort("publish_date").join_asof(
+        source, on="publish_date", by=["tick", "period"],
+        strategy="backward", check_sortedness=False).sort(["event", "period"]))
+    cumulative = matched["profit"].to_numpy().reshape(-1, 16)
+    periods = matched["period"].to_numpy().reshape(-1, 16)[:, 1:]
+    return np.where(periods % 4 == 0, cumulative[:, 1:],
+                    cumulative[:, 1:] - cumulative[:, :-1])
+
+
+def _datetime(column):
+    text = pl.col(column).cast(pl.String)
+    return pl.coalesce(
+        text.str.to_datetime("%Y-%m-%d %H:%M:%S%.f", strict=False),
+        text.str.to_datetime("%Y-%m-%d", strict=False),
+    ).alias(column)
 
 
 class AFSUEFactor(FactorBase):
@@ -117,6 +147,9 @@ class AFSUEFactor(FactorBase):
             .with_columns(pl.col("priority").cum_max().over(["tick", "period"]).alias("_priority"))
             .filter(pl.col("priority") == pl.col("_priority")).drop("_priority"))
         # 先计算全部有效披露事件，最后才筛选日频最新值。
+        if reports.is_empty():
+            self._events[key] = reports.with_columns(pl.lit(None, dtype=pl.Float64).alias("value"))
+            return self._events[key]
         for year in (reports["period"] // 4).unique():
             cutoff = reports.filter(pl.col("period") // 4 == year)["publish_date"].max()
             if year in self._forecast_cutoffs and self._forecast_cutoffs[year] >= cutoff:
@@ -134,25 +167,26 @@ class AFSUEFactor(FactorBase):
             """
             self._forecasts[year] = (pl.read_database(sql, self.connection, infer_schema_length=None)
                 .with_columns(pl.col("tick").cast(pl.String).str.strip_chars().str.zfill(6),
-                              pl.col("create_date", "entrytime").cast(pl.String).str.to_datetime(strict=False),
+                              _datetime("create_date"), _datetime("entrytime"),
                               pl.col("profit").cast(pl.Float64))
                 .filter(pl.col("profit").is_finite() & pl.col("organ_id").is_not_null()))
             self._forecast_cutoffs[year] = cutoff
-        # 基础版采用 1/4 权重，季节权重版读取十六季利润。
-        profit = quarterly_history(reports, 16 if params.variant else 1)
-        weights = (seasonal_weights(profit, reports["period"].to_numpy())
+        # 实际单季利润取公告当日版本；季节性权重只用公告日前历史。
+        actual = quarterly_history(reports, 1)[:, -1]
+        weights = (seasonal_weights(seasonal_history(reports), reports["period"].to_numpy())
                    if params.variant else np.full(len(reports), 0.25))
-        mean, std = self._consensus(reports, params.forecast_days)
-        # 年度预期均值与标准差同比例换算为季度，标准差须有限且为正。
-        actual, expected, scale = profit[:, -1], weights * mean, weights * std
+        mean, std, anchor = self._consensus(reports, params)
+        # 季度预测均值、分歧及绝对值中位数均由年度预测同比例换算。
+        expected = weights * mean
+        scale = np.hypot(weights * std, params.ridge * weights * anchor)
         values = np.full(len(reports), np.nan)
         valid = np.isfinite(actual) & np.isfinite(expected) & np.isfinite(scale) & (scale > 0)
         values[valid] = (actual[valid] - expected[valid]) / scale[valid]
         self._events[key] = reports.with_columns(pl.Series("value", values))
         return latest_events(self._events[key], asof)
 
-    def _consensus(self, targets, days):
-        means, scales = np.full(len(targets), np.nan), np.full(len(targets), np.nan)
+    def _consensus(self, targets, params):
+        means, scales, anchors = (np.full(len(targets), np.nan) for _ in range(3))
         targets = targets.with_row_index("event").with_columns((pl.col("period") // 4).alias("year"))
         for year in targets["year"].unique():
             subset = targets.filter(pl.col("year") == year)
@@ -162,17 +196,21 @@ class AFSUEFactor(FactorBase):
                 .filter((pl.col("create_date") < pl.col("publish_date").cast(pl.Datetime))
                         & (pl.col("entrytime") < pl.col("publish_date").cast(pl.Datetime))
                         & (pl.col("create_date") >=
-                           (pl.col("publish_date") - timedelta(days=days)).cast(pl.Datetime)))
+                           (pl.col("publish_date") - timedelta(days=params.forecast_days)).cast(pl.Datetime)))
                 # 每次披露仅保留窗口内、当时已入库的各机构最新预测。
                 .sort(["event", "organ_id", "create_date", "entrytime", "id"])
                 .unique(["event", "organ_id"], keep="last")
-                # 机构等权求均值和样本标准差，机构不足时标准差为空。
+                # 机构去重后计数，至少三家；绝对值中位数用于 RIDGE 分母。
                 .group_by("event").agg(pl.col("profit").mean().alias("mean"),
-                                      pl.col("profit").std(ddof=1).alias("std")))
+                                      pl.col("profit").std(ddof=1).alias("std"),
+                                      pl.col("profit").abs().median().alias("anchor"),
+                                      pl.len().alias("count"))
+                .filter(pl.col("count") >= params.min_institutions))
             indices = forecasts["event"].to_numpy()
             means[indices] = forecasts["mean"].to_numpy()
             scales[indices] = forecasts["std"].to_numpy()
-        return means, scales
+            anchors[indices] = forecasts["anchor"].to_numpy()
+        return means, scales, anchors
 
     def calculate(self, asof, params, external=None):
         return align(self.axis, external, external["value"].to_numpy())
