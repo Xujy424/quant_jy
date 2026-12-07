@@ -31,7 +31,7 @@ class EPDRConfig:
 
 
 class EPDRFactor(FactorBase):
-    name = "ep_dr"
+    name = "ep_dr_HL252"
     log_transform = False
     dependencies = ("fundamental/valuation/pe_ttm", "industry/industry")
 
@@ -170,7 +170,7 @@ class EPDRFactor(FactorBase):
 class LogEPDRFactor(EPDRFactor):
     """正 EP 取对数后的 ECM 长期偏离历史分位数。"""
 
-    name = "log_ep_dr"
+    name = "log_ep_dr_HL252"
     log_transform = True
 
 
