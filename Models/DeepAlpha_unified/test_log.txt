@@ -1,0 +1,12 @@
+excluded factors: []
+excluded factors: []
+PASS: root-relative market_state paths and both state lags
+epoch=001 loss=0.695251 valid_ic=-0.08614 valid_rankic=-0.01667
+{'IC': np.float64(-0.022160348769959603), 'RankIC': np.float64(0.019444444444444434), 'ICIR_daily': np.float64(-0.06333388187740843), 'RankICIR_daily': np.float64(0.060935489536057194), 'valid_rankic_best': np.float64(-0.01666666666666668), 'parameters': 4097, 'evaluated_days': 6}
+epoch=001 loss=0.708531 valid_ic=0.09172 valid_rankic=0.17222
+{'IC': np.float64(0.1842061366031402), 'RankIC': np.float64(0.125), 'ICIR_daily': np.float64(0.409500314760547), 'RankICIR_daily': np.float64(0.3590613479198515), 'valid_rankic_best': np.float64(0.1722222222222222), 'parameters': 4161, 'evaluated_days': 6}
+epoch=001 loss=0.688481 valid_ic=-0.07939 valid_rankic=-0.04167
+{'IC': np.float64(-0.020868345460662945), 'RankIC': np.float64(0.030555555555555558), 'ICIR_daily': np.float64(-0.059224483214629184), 'RankICIR_daily': np.float64(0.09348794550659029), 'valid_rankic_best': np.float64(-0.041666666666666685), 'parameters': 5265, 'evaluated_days': 6}
+epoch=001 loss=0.700167 valid_ic=0.17353 valid_rankic=-0.03889
+{'IC': np.float64(-0.07192784125455436), 'RankIC': np.float64(-0.10000000000000002), 'ICIR_daily': np.float64(-0.2599106078213958), 'RankICIR_daily': np.float64(-0.2672612419124244), 'valid_rankic_best': np.float64(-0.03888888888888888), 'parameters': 4806, 'evaluated_days': 6}
+PASS: four models; shifted VWAP label; NaN handling; train/validation/test and output
