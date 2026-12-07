@@ -38,10 +38,11 @@ def main():
     for k in ('root','prepared-dir','output'): p.add_argument('--'+k,type=Path)
     for k in ('train-end','valid-end','test-end','device'): p.add_argument('--'+k)
     for k in ('lookback','hidden','epochs','patience','seed','state-lag','shuffle-block'): p.add_argument('--'+k,type=int)
+    p.add_argument('--horizon',type=int,choices=(1,5))
     p.add_argument('--loss',choices=['pairwise','mse','rmse','mae','huber'])
     p.add_argument('--no-amp',action='store_true'); p.add_argument('--no-prefetch',action='store_true')
     a=p.parse_args(); c=Config()
-    for group,keys in [(c.data,('root','prepared_dir','lookback','train_end','valid_end','test_end','state_lag')),(c.model,('hidden',)),(c.train,('output','device','epochs','patience','seed','loss','shuffle_block'))]:
+    for group,keys in [(c.data,('root','prepared_dir','horizon','lookback','train_end','valid_end','test_end','state_lag')),(c.model,('hidden',)),(c.train,('output','device','epochs','patience','seed','loss','shuffle_block'))]:
         for k in keys:
             if getattr(a,k) is not None: setattr(group,k,getattr(a,k))
     if a.no_amp: c.train.amp=False

@@ -16,6 +16,7 @@ class DataConfig:
     universe_file: str = ''  # 可选，原始因子轴 [T,N] bool .npy
     state_dir: Path = Path('market_state')
     state_lag: int = 1
+    horizon: int = 1  # VWAP 持有期，信号后首日成交
     lookback: int = 20
     train_end: str = '2020-12-31'
     valid_end: str = '2021-12-31'

@@ -144,16 +144,57 @@ def prepare(cfg, *, zscore=False, clip=None, without_state=False, overwrite=Fals
     return meta
 
 
+
+def prepare_5d_label(cfg):
+    """仅为已有缓存新增五日标签，不重写因子、行业及市场状态。"""
+    root, out = Path(cfg.root), cfg.prepared_path
+    meta = json.loads((out/'metadata.json').read_text(encoding='utf-8'))
+    dates = dates_array(root/cfg.dates_file)
+    ticks = np.load(root/cfg.ticks_file,allow_pickle=True).astype(str)
+    ids = np.load(out/'stock_ids.npy')
+    if (not np.array_equal(dates,np.load(out/'dates.npy')) or
+            not np.array_equal(ticks,np.load(out/'ticks.npy')) or
+            not np.array_equal(ids,np.flatnonzero(np.char.str_len(ticks)==6)) or
+            meta['shape'][:2]!=[len(dates),len(ids)]):
+        raise ValueError('原始数据与缓存的日期/股票轴不一致')
+    t,n = len(dates),len(ids)
+    source = root/'vwap_ret_5.bin'
+    ret = mmap(source,'<f8',(t,len(ticks)))
+    label = np.full((t,n),np.nan,np.float32)
+    # ret5[t] = VWAP[t+5]/VWAP[t]-1，信号 t 使用 ret5[t+1]。
+    if t>6:
+        y = np.asarray(ret[1:t-5,ids],dtype=np.float32)
+        y[~np.isfinite(y)] = np.nan
+        label[:-6] = y
+    info = {'horizon':5,'execution_lag':1,'label':'VWAP[t+6]/VWAP[t+1]-1',
+            'label_source':str(source),'source_size':source.stat().st_size,
+            'source_mtime_ns':source.stat().st_mtime_ns,'shape':[t,n]}
+    # 独立文件发布，不覆盖原有 label.npy 或 metadata.json。
+    with tempfile.TemporaryDirectory(prefix='.label5-',dir=out) as tmp:
+        tmp = Path(tmp)
+        np.save(tmp/'label_5d.npy',label)
+        (tmp/'label_5d.json').write_text(json.dumps(info,ensure_ascii=False,indent=2),encoding='utf-8')
+        (tmp/'label_5d.npy').replace(out/'label_5d.npy')
+        (tmp/'label_5d.json').replace(out/'label_5d.json')
+    print(f'prepared 5d label: {out/"label_5d.npy"}; shape={label.shape}',flush=True)
+    return info
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root',type=Path); p.add_argument('--prepared-dir',type=Path)
     p.add_argument('--train-end'); p.add_argument('--universe-file'); p.add_argument('--state-dir',type=Path)
     p.add_argument('--zscore',action='store_true'); p.add_argument('--clip',type=float)
     p.add_argument('--without-state',action='store_true'); p.add_argument('--overwrite',action='store_true')
+    p.add_argument('--prepare-5d-label',action='store_true',help='只为已有缓存新增五日 VWAP 标签')
     p.add_argument('--monitor-zip',type=Path); p.add_argument('--monitor-dates',type=Path)
     a=p.parse_args(); c=DataConfig()
     for k in ('root','prepared_dir','train_end','universe_file','state_dir'):
         if getattr(a,k) is not None: setattr(c,k,getattr(a,k))
+    if a.prepare_5d_label:
+        if a.monitor_zip or a.zscore or a.clip is not None or a.overwrite:
+            p.error('--prepare-5d-label 只更新独立标签，不重新预处理因子')
+        prepare_5d_label(c)
+        return
     if a.monitor_zip:
         if a.without_state or not a.monitor_dates: p.error('--monitor-zip 需要 --monitor-dates，不能与 --without-state 同用')
         prepare_state(a.monitor_zip,c.state_path,a.monitor_dates,Path(c.root)/c.dates_file,c.train_end)
