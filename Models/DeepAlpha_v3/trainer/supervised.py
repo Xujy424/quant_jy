@@ -40,28 +40,37 @@ def progress(loader, phase):
 
 
 def train_epoch(model,loader,opt,scaler,cfg,device):
-    model.train(); opt.zero_grad(set_to_none=True); losses=[]; pending=0
+    model.train(); opt.zero_grad(set_to_none=True)
+    losses=[]; pending=[]; dates=[]
     use_amp=cfg.amp and device.type=='cuda'
-    def step(n):
+    def step():
+        # 每个梯度累积组统一检查，非有限损失绝不进入 optimizer.step。
+        values=torch.stack(pending)
+        finite=torch.isfinite(values)
+        if not finite.all().item():
+            bad=[t for t,ok in zip(dates,finite.cpu().tolist()) if not ok]
+            raise FloatingPointError(f'训练损失非有限: date_idx={bad}')
+        n=len(pending)
         scaler.unscale_(opt)
-        # 尾部不足 accum 个有效交易日时，纠正梯度缩放。
         if n!=cfg.accum:
             for p in model.parameters():
                 if p.grad is not None: p.grad.mul_(cfg.accum/n)
         nn.utils.clip_grad_norm_(model.parameters(),1.)
         scaler.step(opt); scaler.update(); opt.zero_grad(set_to_none=True)
+        pending.clear(); dates.clear()
     for b in progress(loader, "train"):
         if b['y'].numel()<2: continue
         with torch.autocast(device_type=device.type,enabled=use_amp,dtype=torch.float16):
             pred=forward(model,b,device)
         loss=loss_fn(pred,b['y'].to(device,non_blocking=True),cfg)
         if loss is None: continue
-        if not torch.isfinite(loss): raise FloatingPointError(f'训练损失非有限: date_idx={b["date_idx"]}')
-        scaler.scale(loss/cfg.accum).backward(); pending+=1; losses.append(float(loss.detach()))
-        if pending==cfg.accum: step(pending); pending=0
-    if pending: step(pending)
+        scaler.scale(loss/cfg.accum).backward()
+        value=loss.detach(); losses.append(value); pending.append(value); dates.append(b['date_idx'])
+        if len(pending)==cfg.accum: step()
+    if pending: step()
     if not losses: raise ValueError('训练集没有有效损失，请检查标签及股票池')
-    return float(np.mean(losses))
+    # 不逐日 float(loss)：整个 epoch 只回传一次损失序列，保持原 FP64 均值口径。
+    return float(torch.stack(losses).cpu().numpy().mean(dtype=np.float64))
 
 
 @torch.inference_mode()
