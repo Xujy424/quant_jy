@@ -1,0 +1,453 @@
+nohup: ignoring input
+input dimensions: (633, 133, 0) split: [1638, 236, 242]
+data loader: GPU block cache (FP32); shuffle_block=32, prefetch=True
+device=cuda, amp=True
+Epoch 1/50
+train: 0/1638，开始读取首个交易日
+train: 1/1638 (0.1%), elapsed=4.6s, avg=4.55s/day
+train: 50/1638 (3.1%), elapsed=7.8s, avg=0.16s/day
+train: 100/1638 (6.1%), elapsed=11.7s, avg=0.12s/day
+train: 150/1638 (9.2%), elapsed=15.1s, avg=0.10s/day
+train: 200/1638 (12.2%), elapsed=18.5s, avg=0.09s/day
+train: 250/1638 (15.3%), elapsed=22.2s, avg=0.09s/day
+train: 300/1638 (18.3%), elapsed=25.8s, avg=0.09s/day
+train: 350/1638 (21.4%), elapsed=29.6s, avg=0.08s/day
+train: 400/1638 (24.4%), elapsed=33.0s, avg=0.08s/day
+train: 450/1638 (27.5%), elapsed=37.2s, avg=0.08s/day
+train: 500/1638 (30.5%), elapsed=40.5s, avg=0.08s/day
+train: 550/1638 (33.6%), elapsed=44.3s, avg=0.08s/day
+train: 600/1638 (36.6%), elapsed=48.2s, avg=0.08s/day
+train: 650/1638 (39.7%), elapsed=51.9s, avg=0.08s/day
+train: 700/1638 (42.7%), elapsed=55.6s, avg=0.08s/day
+train: 750/1638 (45.8%), elapsed=59.3s, avg=0.08s/day
+train: 800/1638 (48.8%), elapsed=63.5s, avg=0.08s/day
+train: 850/1638 (51.9%), elapsed=67.6s, avg=0.08s/day
+train: 900/1638 (54.9%), elapsed=70.9s, avg=0.08s/day
+train: 950/1638 (58.0%), elapsed=74.2s, avg=0.08s/day
+train: 1000/1638 (61.1%), elapsed=78.2s, avg=0.08s/day
+train: 1050/1638 (64.1%), elapsed=81.8s, avg=0.08s/day
+train: 1100/1638 (67.2%), elapsed=85.1s, avg=0.08s/day
+train: 1150/1638 (70.2%), elapsed=88.7s, avg=0.08s/day
+train: 1200/1638 (73.3%), elapsed=92.5s, avg=0.08s/day
+train: 1250/1638 (76.3%), elapsed=96.6s, avg=0.08s/day
+train: 1300/1638 (79.4%), elapsed=100.8s, avg=0.08s/day
+train: 1350/1638 (82.4%), elapsed=104.9s, avg=0.08s/day
+train: 1400/1638 (85.5%), elapsed=108.0s, avg=0.08s/day
+train: 1450/1638 (88.5%), elapsed=111.1s, avg=0.08s/day
+train: 1500/1638 (91.6%), elapsed=114.7s, avg=0.08s/day
+train: 1550/1638 (94.6%), elapsed=118.0s, avg=0.08s/day
+train: 1600/1638 (97.7%), elapsed=121.4s, avg=0.08s/day
+train: 1638/1638 (100.0%), elapsed=123.7s, avg=0.08s/day
+valid: 0/236，开始读取首个交易日
+valid: 1/236 (0.4%), elapsed=0.5s, avg=0.48s/day
+valid: 50/236 (21.2%), elapsed=2.3s, avg=0.05s/day
+valid: 100/236 (42.4%), elapsed=4.0s, avg=0.04s/day
+valid: 150/236 (63.6%), elapsed=5.9s, avg=0.04s/day
+valid: 200/236 (84.7%), elapsed=7.7s, avg=0.04s/day
+valid: 236/236 (100.0%), elapsed=8.8s, avg=0.04s/day
+epoch=001 loss=39.727582 valid_ic=0.05848 valid_rankic=0.05912
+Epoch 2/50
+train: 0/1638，开始读取首个交易日
+train: 1/1638 (0.1%), elapsed=0.3s, avg=0.34s/day
+train: 50/1638 (3.1%), elapsed=3.8s, avg=0.08s/day
+train: 100/1638 (6.1%), elapsed=7.6s, avg=0.08s/day
+train: 150/1638 (9.2%), elapsed=11.2s, avg=0.07s/day
+train: 200/1638 (12.2%), elapsed=15.0s, avg=0.07s/day
+train: 250/1638 (15.3%), elapsed=18.2s, avg=0.07s/day
+train: 300/1638 (18.3%), elapsed=21.4s, avg=0.07s/day
+train: 350/1638 (21.4%), elapsed=25.3s, avg=0.07s/day
+train: 400/1638 (24.4%), elapsed=29.0s, avg=0.07s/day
+train: 450/1638 (27.5%), elapsed=32.6s, avg=0.07s/day
+train: 500/1638 (30.5%), elapsed=35.9s, avg=0.07s/day
+train: 550/1638 (33.6%), elapsed=40.0s, avg=0.07s/day
+train: 600/1638 (36.6%), elapsed=43.9s, avg=0.07s/day
+train: 650/1638 (39.7%), elapsed=48.1s, avg=0.07s/day
+train: 700/1638 (42.7%), elapsed=51.3s, avg=0.07s/day
+train: 750/1638 (45.8%), elapsed=55.2s, avg=0.07s/day
+train: 800/1638 (48.8%), elapsed=58.8s, avg=0.07s/day
+train: 850/1638 (51.9%), elapsed=62.4s, avg=0.07s/day
+train: 900/1638 (54.9%), elapsed=65.5s, avg=0.07s/day
+train: 950/1638 (58.0%), elapsed=69.4s, avg=0.07s/day
+train: 1000/1638 (61.1%), elapsed=73.1s, avg=0.07s/day
+train: 1050/1638 (64.1%), elapsed=76.6s, avg=0.07s/day
+train: 1100/1638 (67.2%), elapsed=80.5s, avg=0.07s/day
+train: 1150/1638 (70.2%), elapsed=83.9s, avg=0.07s/day
+train: 1200/1638 (73.3%), elapsed=86.9s, avg=0.07s/day
+train: 1250/1638 (76.3%), elapsed=90.3s, avg=0.07s/day
+train: 1300/1638 (79.4%), elapsed=93.7s, avg=0.07s/day
+train: 1350/1638 (82.4%), elapsed=97.4s, avg=0.07s/day
+train: 1400/1638 (85.5%), elapsed=101.4s, avg=0.07s/day
+train: 1450/1638 (88.5%), elapsed=104.5s, avg=0.07s/day
+train: 1500/1638 (91.6%), elapsed=108.2s, avg=0.07s/day
+train: 1550/1638 (94.6%), elapsed=112.2s, avg=0.07s/day
+train: 1600/1638 (97.7%), elapsed=115.1s, avg=0.07s/day
+train: 1638/1638 (100.0%), elapsed=117.5s, avg=0.07s/day
+valid: 0/236，开始读取首个交易日
+valid: 1/236 (0.4%), elapsed=0.3s, avg=0.34s/day
+valid: 50/236 (21.2%), elapsed=1.9s, avg=0.04s/day
+valid: 100/236 (42.4%), elapsed=3.5s, avg=0.04s/day
+valid: 150/236 (63.6%), elapsed=5.2s, avg=0.03s/day
+valid: 200/236 (84.7%), elapsed=6.8s, avg=0.03s/day
+valid: 236/236 (100.0%), elapsed=8.0s, avg=0.03s/day
+epoch=002 loss=39.722710 valid_ic=0.06056 valid_rankic=0.06450
+Epoch 3/50
+train: 0/1638，开始读取首个交易日
+train: 1/1638 (0.1%), elapsed=0.4s, avg=0.37s/day
+train: 50/1638 (3.1%), elapsed=4.0s, avg=0.08s/day
+train: 100/1638 (6.1%), elapsed=7.5s, avg=0.07s/day
+train: 150/1638 (9.2%), elapsed=10.3s, avg=0.07s/day
+train: 200/1638 (12.2%), elapsed=13.8s, avg=0.07s/day
+train: 250/1638 (15.3%), elapsed=17.1s, avg=0.07s/day
+train: 300/1638 (18.3%), elapsed=21.0s, avg=0.07s/day
+train: 350/1638 (21.4%), elapsed=24.4s, avg=0.07s/day
+train: 400/1638 (24.4%), elapsed=27.7s, avg=0.07s/day
+train: 450/1638 (27.5%), elapsed=31.4s, avg=0.07s/day
+train: 500/1638 (30.5%), elapsed=34.9s, avg=0.07s/day
+train: 550/1638 (33.6%), elapsed=38.5s, avg=0.07s/day
+train: 600/1638 (36.6%), elapsed=42.2s, avg=0.07s/day
+train: 650/1638 (39.7%), elapsed=45.7s, avg=0.07s/day
+train: 700/1638 (42.7%), elapsed=48.8s, avg=0.07s/day
+train: 750/1638 (45.8%), elapsed=52.8s, avg=0.07s/day
+train: 800/1638 (48.8%), elapsed=56.7s, avg=0.07s/day
+train: 850/1638 (51.9%), elapsed=60.5s, avg=0.07s/day
+train: 900/1638 (54.9%), elapsed=64.4s, avg=0.07s/day
+train: 950/1638 (58.0%), elapsed=68.3s, avg=0.07s/day
+train: 1000/1638 (61.1%), elapsed=71.8s, avg=0.07s/day
+train: 1050/1638 (64.1%), elapsed=75.2s, avg=0.07s/day
+train: 1100/1638 (67.2%), elapsed=78.9s, avg=0.07s/day
+train: 1150/1638 (70.2%), elapsed=82.3s, avg=0.07s/day
+train: 1200/1638 (73.3%), elapsed=85.7s, avg=0.07s/day
+train: 1250/1638 (76.3%), elapsed=89.4s, avg=0.07s/day
+train: 1300/1638 (79.4%), elapsed=93.3s, avg=0.07s/day
+train: 1350/1638 (82.4%), elapsed=97.2s, avg=0.07s/day
+train: 1400/1638 (85.5%), elapsed=100.6s, avg=0.07s/day
+train: 1450/1638 (88.5%), elapsed=104.3s, avg=0.07s/day
+train: 1500/1638 (91.6%), elapsed=107.7s, avg=0.07s/day
+train: 1550/1638 (94.6%), elapsed=110.8s, avg=0.07s/day
+train: 1600/1638 (97.7%), elapsed=114.8s, avg=0.07s/day
+train: 1638/1638 (100.0%), elapsed=118.0s, avg=0.07s/day
+valid: 0/236，开始读取首个交易日
+valid: 1/236 (0.4%), elapsed=0.3s, avg=0.33s/day
+valid: 50/236 (21.2%), elapsed=1.9s, avg=0.04s/day
+valid: 100/236 (42.4%), elapsed=3.5s, avg=0.04s/day
+valid: 150/236 (63.6%), elapsed=5.1s, avg=0.03s/day
+valid: 200/236 (84.7%), elapsed=6.8s, avg=0.03s/day
+valid: 236/236 (100.0%), elapsed=7.9s, avg=0.03s/day
+epoch=003 loss=39.494593 valid_ic=0.07108 valid_rankic=0.07203
+Epoch 4/50
+train: 0/1638，开始读取首个交易日
+train: 1/1638 (0.1%), elapsed=0.3s, avg=0.34s/day
+train: 50/1638 (3.1%), elapsed=3.7s, avg=0.07s/day
+train: 100/1638 (6.1%), elapsed=6.8s, avg=0.07s/day
+train: 150/1638 (9.2%), elapsed=11.0s, avg=0.07s/day
+train: 200/1638 (12.2%), elapsed=14.7s, avg=0.07s/day
+train: 250/1638 (15.3%), elapsed=18.7s, avg=0.07s/day
+train: 300/1638 (18.3%), elapsed=22.6s, avg=0.08s/day
+train: 350/1638 (21.4%), elapsed=26.0s, avg=0.07s/day
+train: 400/1638 (24.4%), elapsed=29.8s, avg=0.07s/day
+train: 450/1638 (27.5%), elapsed=32.7s, avg=0.07s/day
+train: 500/1638 (30.5%), elapsed=36.8s, avg=0.07s/day
+train: 550/1638 (33.6%), elapsed=40.7s, avg=0.07s/day
+train: 600/1638 (36.6%), elapsed=44.7s, avg=0.07s/day
+train: 650/1638 (39.7%), elapsed=48.2s, avg=0.07s/day
+train: 700/1638 (42.7%), elapsed=51.7s, avg=0.07s/day
+train: 750/1638 (45.8%), elapsed=55.4s, avg=0.07s/day
+train: 800/1638 (48.8%), elapsed=59.4s, avg=0.07s/day
+train: 850/1638 (51.9%), elapsed=63.1s, avg=0.07s/day
+train: 900/1638 (54.9%), elapsed=66.2s, avg=0.07s/day
+train: 950/1638 (58.0%), elapsed=70.2s, avg=0.07s/day
+train: 1000/1638 (61.1%), elapsed=73.8s, avg=0.07s/day
+train: 1050/1638 (64.1%), elapsed=77.5s, avg=0.07s/day
+train: 1100/1638 (67.2%), elapsed=80.9s, avg=0.07s/day
+train: 1150/1638 (70.2%), elapsed=84.4s, avg=0.07s/day
+train: 1200/1638 (73.3%), elapsed=87.7s, avg=0.07s/day
+train: 1250/1638 (76.3%), elapsed=91.6s, avg=0.07s/day
+train: 1300/1638 (79.4%), elapsed=95.5s, avg=0.07s/day
+train: 1350/1638 (82.4%), elapsed=98.8s, avg=0.07s/day
+train: 1400/1638 (85.5%), elapsed=102.1s, avg=0.07s/day
+train: 1450/1638 (88.5%), elapsed=105.5s, avg=0.07s/day
+train: 1500/1638 (91.6%), elapsed=108.9s, avg=0.07s/day
+train: 1550/1638 (94.6%), elapsed=112.3s, avg=0.07s/day
+train: 1600/1638 (97.7%), elapsed=115.6s, avg=0.07s/day
+train: 1638/1638 (100.0%), elapsed=118.3s, avg=0.07s/day
+valid: 0/236，开始读取首个交易日
+valid: 1/236 (0.4%), elapsed=0.3s, avg=0.33s/day
+valid: 50/236 (21.2%), elapsed=1.9s, avg=0.04s/day
+valid: 100/236 (42.4%), elapsed=3.5s, avg=0.04s/day
+valid: 150/236 (63.6%), elapsed=5.2s, avg=0.03s/day
+valid: 200/236 (84.7%), elapsed=6.8s, avg=0.03s/day
+valid: 236/236 (100.0%), elapsed=8.0s, avg=0.03s/day
+epoch=004 loss=39.359062 valid_ic=0.07918 valid_rankic=0.08696
+Epoch 5/50
+train: 0/1638，开始读取首个交易日
+train: 1/1638 (0.1%), elapsed=0.4s, avg=0.35s/day
+train: 50/1638 (3.1%), elapsed=4.1s, avg=0.08s/day
+train: 100/1638 (6.1%), elapsed=7.4s, avg=0.07s/day
+train: 150/1638 (9.2%), elapsed=10.8s, avg=0.07s/day
+train: 200/1638 (12.2%), elapsed=14.6s, avg=0.07s/day
+train: 250/1638 (15.3%), elapsed=18.1s, avg=0.07s/day
+train: 300/1638 (18.3%), elapsed=21.7s, avg=0.07s/day
+train: 350/1638 (21.4%), elapsed=25.6s, avg=0.07s/day
+train: 400/1638 (24.4%), elapsed=28.9s, avg=0.07s/day
+train: 450/1638 (27.5%), elapsed=32.3s, avg=0.07s/day
+train: 500/1638 (30.5%), elapsed=36.3s, avg=0.07s/day
+train: 550/1638 (33.6%), elapsed=39.7s, avg=0.07s/day
+train: 600/1638 (36.6%), elapsed=42.6s, avg=0.07s/day
+train: 650/1638 (39.7%), elapsed=46.6s, avg=0.07s/day
+train: 700/1638 (42.7%), elapsed=50.1s, avg=0.07s/day
+train: 750/1638 (45.8%), elapsed=53.3s, avg=0.07s/day
+train: 800/1638 (48.8%), elapsed=57.0s, avg=0.07s/day
+train: 850/1638 (51.9%), elapsed=60.6s, avg=0.07s/day
+train: 900/1638 (54.9%), elapsed=64.3s, avg=0.07s/day
+train: 950/1638 (58.0%), elapsed=67.9s, avg=0.07s/day
+train: 1000/1638 (61.1%), elapsed=72.1s, avg=0.07s/day
+train: 1050/1638 (64.1%), elapsed=75.3s, avg=0.07s/day
+train: 1100/1638 (67.2%), elapsed=79.1s, avg=0.07s/day
+train: 1150/1638 (70.2%), elapsed=82.8s, avg=0.07s/day
+train: 1200/1638 (73.3%), elapsed=86.3s, avg=0.07s/day
+train: 1250/1638 (76.3%), elapsed=90.1s, avg=0.07s/day
+train: 1300/1638 (79.4%), elapsed=94.1s, avg=0.07s/day
+train: 1350/1638 (82.4%), elapsed=98.1s, avg=0.07s/day
+train: 1400/1638 (85.5%), elapsed=102.1s, avg=0.07s/day
+train: 1450/1638 (88.5%), elapsed=105.6s, avg=0.07s/day
+train: 1500/1638 (91.6%), elapsed=109.1s, avg=0.07s/day
+train: 1550/1638 (94.6%), elapsed=112.6s, avg=0.07s/day
+train: 1600/1638 (97.7%), elapsed=115.5s, avg=0.07s/day
+train: 1638/1638 (100.0%), elapsed=117.6s, avg=0.07s/day
+valid: 0/236，开始读取首个交易日
+valid: 1/236 (0.4%), elapsed=0.4s, avg=0.36s/day
+valid: 50/236 (21.2%), elapsed=1.9s, avg=0.04s/day
+valid: 100/236 (42.4%), elapsed=3.5s, avg=0.04s/day
+valid: 150/236 (63.6%), elapsed=5.1s, avg=0.03s/day
+valid: 200/236 (84.7%), elapsed=6.8s, avg=0.03s/day
+valid: 236/236 (100.0%), elapsed=8.0s, avg=0.03s/day
+epoch=005 loss=39.309397 valid_ic=0.06596 valid_rankic=0.06928
+Epoch 6/50
+train: 0/1638，开始读取首个交易日
+train: 1/1638 (0.1%), elapsed=0.4s, avg=0.42s/day
+train: 50/1638 (3.1%), elapsed=3.5s, avg=0.07s/day
+train: 100/1638 (6.1%), elapsed=7.1s, avg=0.07s/day
+train: 150/1638 (9.2%), elapsed=10.4s, avg=0.07s/day
+train: 200/1638 (12.2%), elapsed=14.5s, avg=0.07s/day
+train: 250/1638 (15.3%), elapsed=18.5s, avg=0.07s/day
+train: 300/1638 (18.3%), elapsed=22.4s, avg=0.07s/day
+train: 350/1638 (21.4%), elapsed=26.2s, avg=0.07s/day
+train: 400/1638 (24.4%), elapsed=29.4s, avg=0.07s/day
+train: 450/1638 (27.5%), elapsed=33.2s, avg=0.07s/day
+train: 500/1638 (30.5%), elapsed=37.3s, avg=0.07s/day
+train: 550/1638 (33.6%), elapsed=40.8s, avg=0.07s/day
+train: 600/1638 (36.6%), elapsed=44.7s, avg=0.07s/day
+train: 650/1638 (39.7%), elapsed=48.5s, avg=0.07s/day
+train: 700/1638 (42.7%), elapsed=51.9s, avg=0.07s/day
+train: 750/1638 (45.8%), elapsed=55.0s, avg=0.07s/day
+train: 800/1638 (48.8%), elapsed=58.7s, avg=0.07s/day
+train: 850/1638 (51.9%), elapsed=62.5s, avg=0.07s/day
+train: 900/1638 (54.9%), elapsed=65.9s, avg=0.07s/day
+train: 950/1638 (58.0%), elapsed=69.4s, avg=0.07s/day
+train: 1000/1638 (61.1%), elapsed=73.3s, avg=0.07s/day
+train: 1050/1638 (64.1%), elapsed=76.4s, avg=0.07s/day
+train: 1100/1638 (67.2%), elapsed=79.5s, avg=0.07s/day
+train: 1150/1638 (70.2%), elapsed=83.6s, avg=0.07s/day
+train: 1200/1638 (73.3%), elapsed=87.4s, avg=0.07s/day
+train: 1250/1638 (76.3%), elapsed=90.7s, avg=0.07s/day
+train: 1300/1638 (79.4%), elapsed=94.2s, avg=0.07s/day
+train: 1350/1638 (82.4%), elapsed=97.9s, avg=0.07s/day
+train: 1400/1638 (85.5%), elapsed=101.1s, avg=0.07s/day
+train: 1450/1638 (88.5%), elapsed=104.8s, avg=0.07s/day
+train: 1500/1638 (91.6%), elapsed=108.6s, avg=0.07s/day
+train: 1550/1638 (94.6%), elapsed=112.4s, avg=0.07s/day
+train: 1600/1638 (97.7%), elapsed=116.2s, avg=0.07s/day
+train: 1638/1638 (100.0%), elapsed=118.6s, avg=0.07s/day
+valid: 0/236，开始读取首个交易日
+valid: 1/236 (0.4%), elapsed=0.3s, avg=0.33s/day
+valid: 50/236 (21.2%), elapsed=1.9s, avg=0.04s/day
+valid: 100/236 (42.4%), elapsed=3.5s, avg=0.04s/day
+valid: 150/236 (63.6%), elapsed=5.1s, avg=0.03s/day
+valid: 200/236 (84.7%), elapsed=6.8s, avg=0.03s/day
+valid: 236/236 (100.0%), elapsed=8.0s, avg=0.03s/day
+epoch=006 loss=39.236115 valid_ic=0.07134 valid_rankic=0.07099
+Epoch 7/50
+train: 0/1638，开始读取首个交易日
+train: 1/1638 (0.1%), elapsed=0.4s, avg=0.39s/day
+train: 50/1638 (3.1%), elapsed=4.2s, avg=0.08s/day
+train: 100/1638 (6.1%), elapsed=7.5s, avg=0.08s/day
+train: 150/1638 (9.2%), elapsed=11.1s, avg=0.07s/day
+train: 200/1638 (12.2%), elapsed=14.7s, avg=0.07s/day
+train: 250/1638 (15.3%), elapsed=18.0s, avg=0.07s/day
+train: 300/1638 (18.3%), elapsed=21.4s, avg=0.07s/day
+train: 350/1638 (21.4%), elapsed=25.1s, avg=0.07s/day
+train: 400/1638 (24.4%), elapsed=29.3s, avg=0.07s/day
+train: 450/1638 (27.5%), elapsed=32.8s, avg=0.07s/day
+train: 500/1638 (30.5%), elapsed=36.9s, avg=0.07s/day
+train: 550/1638 (33.6%), elapsed=40.0s, avg=0.07s/day
+train: 600/1638 (36.6%), elapsed=43.6s, avg=0.07s/day
+train: 650/1638 (39.7%), elapsed=47.7s, avg=0.07s/day
+train: 700/1638 (42.7%), elapsed=51.5s, avg=0.07s/day
+train: 750/1638 (45.8%), elapsed=55.3s, avg=0.07s/day
+train: 800/1638 (48.8%), elapsed=58.5s, avg=0.07s/day
+train: 850/1638 (51.9%), elapsed=61.6s, avg=0.07s/day
+train: 900/1638 (54.9%), elapsed=64.7s, avg=0.07s/day
+train: 950/1638 (58.0%), elapsed=67.8s, avg=0.07s/day
+train: 1000/1638 (61.1%), elapsed=71.5s, avg=0.07s/day
+train: 1050/1638 (64.1%), elapsed=75.2s, avg=0.07s/day
+train: 1100/1638 (67.2%), elapsed=78.6s, avg=0.07s/day
+train: 1150/1638 (70.2%), elapsed=82.3s, avg=0.07s/day
+train: 1200/1638 (73.3%), elapsed=86.3s, avg=0.07s/day
+train: 1250/1638 (76.3%), elapsed=89.5s, avg=0.07s/day
+train: 1300/1638 (79.4%), elapsed=92.7s, avg=0.07s/day
+train: 1350/1638 (82.4%), elapsed=96.3s, avg=0.07s/day
+train: 1400/1638 (85.5%), elapsed=99.6s, avg=0.07s/day
+train: 1450/1638 (88.5%), elapsed=103.1s, avg=0.07s/day
+train: 1500/1638 (91.6%), elapsed=107.0s, avg=0.07s/day
+train: 1550/1638 (94.6%), elapsed=111.0s, avg=0.07s/day
+train: 1600/1638 (97.7%), elapsed=115.3s, avg=0.07s/day
+train: 1638/1638 (100.0%), elapsed=118.1s, avg=0.07s/day
+valid: 0/236，开始读取首个交易日
+valid: 1/236 (0.4%), elapsed=0.3s, avg=0.32s/day
+valid: 50/236 (21.2%), elapsed=1.9s, avg=0.04s/day
+valid: 100/236 (42.4%), elapsed=3.5s, avg=0.04s/day
+valid: 150/236 (63.6%), elapsed=5.1s, avg=0.03s/day
+valid: 200/236 (84.7%), elapsed=6.8s, avg=0.03s/day
+valid: 236/236 (100.0%), elapsed=8.0s, avg=0.03s/day
+epoch=007 loss=39.166580 valid_ic=0.06563 valid_rankic=0.06645
+Epoch 8/50
+train: 0/1638，开始读取首个交易日
+train: 1/1638 (0.1%), elapsed=0.3s, avg=0.34s/day
+train: 50/1638 (3.1%), elapsed=4.0s, avg=0.08s/day
+train: 100/1638 (6.1%), elapsed=7.3s, avg=0.07s/day
+train: 150/1638 (9.2%), elapsed=11.0s, avg=0.07s/day
+train: 200/1638 (12.2%), elapsed=14.3s, avg=0.07s/day
+train: 250/1638 (15.3%), elapsed=18.0s, avg=0.07s/day
+train: 300/1638 (18.3%), elapsed=21.6s, avg=0.07s/day
+train: 350/1638 (21.4%), elapsed=25.0s, avg=0.07s/day
+train: 400/1638 (24.4%), elapsed=28.7s, avg=0.07s/day
+train: 450/1638 (27.5%), elapsed=32.3s, avg=0.07s/day
+train: 500/1638 (30.5%), elapsed=35.7s, avg=0.07s/day
+train: 550/1638 (33.6%), elapsed=39.5s, avg=0.07s/day
+train: 600/1638 (36.6%), elapsed=43.4s, avg=0.07s/day
+train: 650/1638 (39.7%), elapsed=47.0s, avg=0.07s/day
+train: 700/1638 (42.7%), elapsed=50.4s, avg=0.07s/day
+train: 750/1638 (45.8%), elapsed=53.3s, avg=0.07s/day
+train: 800/1638 (48.8%), elapsed=56.7s, avg=0.07s/day
+train: 850/1638 (51.9%), elapsed=60.5s, avg=0.07s/day
+train: 900/1638 (54.9%), elapsed=63.8s, avg=0.07s/day
+train: 950/1638 (58.0%), elapsed=67.8s, avg=0.07s/day
+train: 1000/1638 (61.1%), elapsed=71.6s, avg=0.07s/day
+train: 1050/1638 (64.1%), elapsed=74.4s, avg=0.07s/day
+train: 1100/1638 (67.2%), elapsed=78.4s, avg=0.07s/day
+train: 1150/1638 (70.2%), elapsed=82.3s, avg=0.07s/day
+train: 1200/1638 (73.3%), elapsed=85.9s, avg=0.07s/day
+train: 1250/1638 (76.3%), elapsed=89.0s, avg=0.07s/day
+train: 1300/1638 (79.4%), elapsed=92.5s, avg=0.07s/day
+train: 1350/1638 (82.4%), elapsed=95.5s, avg=0.07s/day
+train: 1400/1638 (85.5%), elapsed=99.9s, avg=0.07s/day
+train: 1450/1638 (88.5%), elapsed=104.0s, avg=0.07s/day
+train: 1500/1638 (91.6%), elapsed=107.7s, avg=0.07s/day
+train: 1550/1638 (94.6%), elapsed=111.4s, avg=0.07s/day
+train: 1600/1638 (97.7%), elapsed=115.0s, avg=0.07s/day
+train: 1638/1638 (100.0%), elapsed=117.8s, avg=0.07s/day
+valid: 0/236，开始读取首个交易日
+valid: 1/236 (0.4%), elapsed=0.3s, avg=0.33s/day
+valid: 50/236 (21.2%), elapsed=1.9s, avg=0.04s/day
+valid: 100/236 (42.4%), elapsed=3.5s, avg=0.04s/day
+valid: 150/236 (63.6%), elapsed=5.1s, avg=0.03s/day
+valid: 200/236 (84.7%), elapsed=6.8s, avg=0.03s/day
+valid: 236/236 (100.0%), elapsed=7.9s, avg=0.03s/day
+epoch=008 loss=38.966041 valid_ic=0.06058 valid_rankic=0.06761
+Epoch 9/50
+train: 0/1638，开始读取首个交易日
+train: 1/1638 (0.1%), elapsed=0.3s, avg=0.33s/day
+train: 50/1638 (3.1%), elapsed=4.0s, avg=0.08s/day
+train: 100/1638 (6.1%), elapsed=8.2s, avg=0.08s/day
+train: 150/1638 (9.2%), elapsed=12.1s, avg=0.08s/day
+train: 200/1638 (12.2%), elapsed=15.8s, avg=0.08s/day
+train: 250/1638 (15.3%), elapsed=19.3s, avg=0.08s/day
+train: 300/1638 (18.3%), elapsed=22.8s, avg=0.08s/day
+train: 350/1638 (21.4%), elapsed=26.3s, avg=0.08s/day
+train: 400/1638 (24.4%), elapsed=29.9s, avg=0.07s/day
+train: 450/1638 (27.5%), elapsed=33.6s, avg=0.07s/day
+train: 500/1638 (30.5%), elapsed=37.4s, avg=0.07s/day
+train: 550/1638 (33.6%), elapsed=40.6s, avg=0.07s/day
+train: 600/1638 (36.6%), elapsed=44.0s, avg=0.07s/day
+train: 650/1638 (39.7%), elapsed=47.8s, avg=0.07s/day
+train: 700/1638 (42.7%), elapsed=51.7s, avg=0.07s/day
+train: 750/1638 (45.8%), elapsed=55.5s, avg=0.07s/day
+train: 800/1638 (48.8%), elapsed=59.3s, avg=0.07s/day
+train: 850/1638 (51.9%), elapsed=62.7s, avg=0.07s/day
+train: 900/1638 (54.9%), elapsed=66.2s, avg=0.07s/day
+train: 950/1638 (58.0%), elapsed=69.9s, avg=0.07s/day
+train: 1000/1638 (61.1%), elapsed=73.4s, avg=0.07s/day
+train: 1050/1638 (64.1%), elapsed=76.2s, avg=0.07s/day
+train: 1100/1638 (67.2%), elapsed=79.8s, avg=0.07s/day
+train: 1150/1638 (70.2%), elapsed=83.7s, avg=0.07s/day
+train: 1200/1638 (73.3%), elapsed=87.8s, avg=0.07s/day
+train: 1250/1638 (76.3%), elapsed=91.1s, avg=0.07s/day
+train: 1300/1638 (79.4%), elapsed=94.4s, avg=0.07s/day
+train: 1350/1638 (82.4%), elapsed=97.9s, avg=0.07s/day
+train: 1400/1638 (85.5%), elapsed=101.8s, avg=0.07s/day
+train: 1450/1638 (88.5%), elapsed=104.8s, avg=0.07s/day
+train: 1500/1638 (91.6%), elapsed=108.1s, avg=0.07s/day
+train: 1550/1638 (94.6%), elapsed=111.9s, avg=0.07s/day
+train: 1600/1638 (97.7%), elapsed=115.7s, avg=0.07s/day
+train: 1638/1638 (100.0%), elapsed=117.9s, avg=0.07s/day
+valid: 0/236，开始读取首个交易日
+valid: 1/236 (0.4%), elapsed=0.3s, avg=0.33s/day
+valid: 50/236 (21.2%), elapsed=1.9s, avg=0.04s/day
+valid: 100/236 (42.4%), elapsed=3.6s, avg=0.04s/day
+valid: 150/236 (63.6%), elapsed=5.2s, avg=0.03s/day
+valid: 200/236 (84.7%), elapsed=6.9s, avg=0.03s/day
+valid: 236/236 (100.0%), elapsed=8.1s, avg=0.03s/day
+epoch=009 loss=38.724591 valid_ic=0.06027 valid_rankic=0.06121
+Epoch 10/50
+train: 0/1638，开始读取首个交易日
+train: 1/1638 (0.1%), elapsed=0.4s, avg=0.36s/day
+train: 50/1638 (3.1%), elapsed=4.3s, avg=0.09s/day
+train: 100/1638 (6.1%), elapsed=8.6s, avg=0.09s/day
+train: 150/1638 (9.2%), elapsed=12.4s, avg=0.08s/day
+train: 200/1638 (12.2%), elapsed=16.4s, avg=0.08s/day
+train: 250/1638 (15.3%), elapsed=19.6s, avg=0.08s/day
+train: 300/1638 (18.3%), elapsed=23.5s, avg=0.08s/day
+train: 350/1638 (21.4%), elapsed=26.7s, avg=0.08s/day
+train: 400/1638 (24.4%), elapsed=30.1s, avg=0.08s/day
+train: 450/1638 (27.5%), elapsed=34.1s, avg=0.08s/day
+train: 500/1638 (30.5%), elapsed=37.8s, avg=0.08s/day
+train: 550/1638 (33.6%), elapsed=41.7s, avg=0.08s/day
+train: 600/1638 (36.6%), elapsed=45.8s, avg=0.08s/day
+train: 650/1638 (39.7%), elapsed=50.2s, avg=0.08s/day
+train: 700/1638 (42.7%), elapsed=56.2s, avg=0.08s/day
+train: 750/1638 (45.8%), elapsed=61.6s, avg=0.08s/day
+train: 800/1638 (48.8%), elapsed=66.7s, avg=0.08s/day
+train: 850/1638 (51.9%), elapsed=72.7s, avg=0.09s/day
+train: 900/1638 (54.9%), elapsed=78.0s, avg=0.09s/day
+train: 950/1638 (58.0%), elapsed=82.9s, avg=0.09s/day
+train: 1000/1638 (61.1%), elapsed=87.9s, avg=0.09s/day
+train: 1050/1638 (64.1%), elapsed=93.6s, avg=0.09s/day
+train: 1100/1638 (67.2%), elapsed=98.6s, avg=0.09s/day
+train: 1150/1638 (70.2%), elapsed=104.1s, avg=0.09s/day
+train: 1200/1638 (73.3%), elapsed=109.8s, avg=0.09s/day
+train: 1250/1638 (76.3%), elapsed=114.4s, avg=0.09s/day
+train: 1300/1638 (79.4%), elapsed=120.2s, avg=0.09s/day
+train: 1350/1638 (82.4%), elapsed=125.6s, avg=0.09s/day
+train: 1400/1638 (85.5%), elapsed=131.5s, avg=0.09s/day
+train: 1450/1638 (88.5%), elapsed=137.7s, avg=0.09s/day
+train: 1500/1638 (91.6%), elapsed=143.1s, avg=0.10s/day
+train: 1550/1638 (94.6%), elapsed=146.4s, avg=0.09s/day
+train: 1600/1638 (97.7%), elapsed=150.0s, avg=0.09s/day
+train: 1638/1638 (100.0%), elapsed=152.5s, avg=0.09s/day
+valid: 0/236，开始读取首个交易日
+valid: 1/236 (0.4%), elapsed=0.3s, avg=0.32s/day
+valid: 50/236 (21.2%), elapsed=2.0s, avg=0.04s/day
+valid: 100/236 (42.4%), elapsed=3.7s, avg=0.04s/day
+valid: 150/236 (63.6%), elapsed=5.3s, avg=0.04s/day
+valid: 200/236 (84.7%), elapsed=7.0s, avg=0.03s/day
+valid: 236/236 (100.0%), elapsed=8.1s, avg=0.03s/day
+epoch=010 loss=38.290387 valid_ic=0.05953 valid_rankic=0.06432
+early stopping: epoch=10, best_epoch=4
+test: 0/242，开始读取首个交易日
+test: 1/242 (0.4%), elapsed=0.4s, avg=0.38s/day
+test: 50/242 (20.7%), elapsed=2.0s, avg=0.04s/day
+test: 100/242 (41.3%), elapsed=3.7s, avg=0.04s/day
+test: 150/242 (62.0%), elapsed=5.4s, avg=0.04s/day
+test: 200/242 (82.6%), elapsed=7.2s, avg=0.04s/day
+test: 242/242 (100.0%), elapsed=8.6s, avg=0.04s/day
+{'IC': np.float64(0.07481281447166102), 'RankIC': np.float64(0.07625142633102464), 'ICIR_daily': np.float64(0.9145774494094061), 'RankICIR_daily': np.float64(0.7142854147336944), 'valid_rankic_best': np.float64(0.0869596435221235), 'best_epoch': 4, 'parameters': 470401, 'evaluated_days': 236}

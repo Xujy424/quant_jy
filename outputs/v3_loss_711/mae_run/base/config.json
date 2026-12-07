@@ -1,0 +1,122 @@
+{
+  "data": {
+    "root": "/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk",
+    "prepared_dir": "prepared_zscore",
+    "signal_file": "signal.bin",
+    "dates_file": "factor_trade_dates.npy",
+    "ticks_file": "stock_tick.npy",
+    "names_file": "factor_name.npy",
+    "label_file": "vwap_ret.bin",
+    "industry_file": "industry_aligned.bin",
+    "universe_file": "",
+    "state_dir": "market_state",
+    "state_lag": 1,
+    "horizon": 5,
+    "lookback": 60,
+    "train_end": "2022-12-31",
+    "valid_end": "2023-12-31",
+    "test_end": "2024-12-31"
+  },
+  "model": {
+    "hidden": 128,
+    "heads": 4,
+    "layers": 2,
+    "gat_layers": 1,
+    "dropout": 0.1,
+    "moe_static": false
+  },
+  "train": {
+    "epochs": 50,
+    "lr": 0.0003,
+    "weight_decay": 0.0001,
+    "patience": 6,
+    "accum": 4,
+    "loss": "mae",
+    "pairs": 16384,
+    "return_scale": 100.0,
+    "huber_delta": 1.0,
+    "amp": true,
+    "prefetch": true,
+    "shuffle_block": 32,
+    "seed": 42,
+    "device": "cuda",
+    "output": "outputs/v3_loss_711/mae_run"
+  },
+  "model_name": "base",
+  "prepared_metadata": {
+    "version": 1,
+    "shape": [
+      2187,
+      5467,
+      633,
+      133
+    ],
+    "label": "VWAP[t+6]/VWAP[t+1]-1",
+    "label_source": "/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk/vwap_ret_5.bin",
+    "zscore": true,
+    "clip": 5.0,
+    "state": {
+      "dim": 29,
+      "train_end": "2020-12-31",
+      "source": "/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk/market_state",
+      "processing": {
+        "dtype": "<f4",
+        "shape": [
+          2187,
+          29
+        ],
+        "rolling_window": 252,
+        "min_periods": 60,
+        "train_end": "2020-12-31",
+        "missing": "zero after normalization",
+        "coverage_threshold": 0.95,
+        "max_gap": 20,
+        "source_first_row": 1456,
+        "source_last_row": 3642
+      }
+    },
+    "excluded_factors": [
+      "sjk003"
+    ],
+    "source_root": "/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk",
+    "source_files": {
+      "signal.bin": {
+        "size": 42442059240,
+        "mtime_ns": 1779084735635780391
+      },
+      "vwap_ret.bin": {
+        "size": 110959632,
+        "mtime_ns": 1779084735791781215
+      },
+      "industry_aligned.bin": {
+        "size": 55479816,
+        "mtime_ns": 1796644100115195342
+      },
+      "factor_trade_dates.npy": {
+        "size": 28713,
+        "mtime_ns": 1779084705401620594
+      },
+      "stock_tick.npy": {
+        "size": 532856,
+        "mtime_ns": 1779084735636780396
+      },
+      "factor_name.npy": {
+        "size": 7827,
+        "mtime_ns": 1779084705382620494
+      }
+    },
+    "label_horizon": 5,
+    "label_metadata": {
+      "horizon": 5,
+      "execution_lag": 1,
+      "label": "VWAP[t+6]/VWAP[t+1]-1",
+      "label_source": "/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk/vwap_ret_5.bin",
+      "source_size": 110959632,
+      "source_mtime_ns": 1779084735710780787,
+      "shape": [
+        2187,
+        5467
+      ]
+    }
+  }
+}
