@@ -1,2 +1,0 @@
-model,IC,RankIC,ICIR_daily,RankICIR_daily,valid_rankic_best,best_epoch,parameters,evaluated_days
-base,0.07481281447166102,0.07625142633102464,0.9145774494094061,0.7142854147336944,0.0869596435221235,4,470401,236

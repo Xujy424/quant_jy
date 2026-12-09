@@ -1,0 +1,224 @@
+"""统一离线数据准备：signal、VWAP、industry、monitor -> 模型训练缓存。"""
+import json
+from pathlib import Path
+from zipfile import ZipFile
+from numpy.lib.format import open_memmap
+
+import numpy as np
+import pandas as pd
+import os
+
+
+# ==================== 1. 输入数据与处理参数 ====================
+_LINUX_ROOT = Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk')
+_WINDOWS_ROOT = Path("Z:/")
+ROOT = Path(
+    os.environ.get(
+        "RESEARCH_DATA_ROOT",
+        _WINDOWS_ROOT if os.name == "nt" else _LINUX_ROOT,
+    )
+)
+
+DATES_FILE = ROOT / 'factor_trade_dates.npy'
+TICKS_FILE = ROOT / 'stock_tick.npy'
+NAMES_FILE = ROOT / 'factor_name.npy'
+SIGNAL_FILE = ROOT / 'signal.bin'
+VWAP1_FILE = ROOT / 'vwap_ret.bin'
+VWAP5_FILE = ROOT / 'vwap_ret_5.bin'
+INDUSTRY_FILE = ROOT / 'industry_aligned.bin'
+MONITOR_ZIP = ROOT / 'monitor.zip'          # 修改为原始 monitor 压缩包实际路径
+MONITOR_DATES = ROOT / 'monitor_dates.npy' # 修改为 monitor 原始日期轴实际路径
+UNIVERSE_FILE = None                       # 可选：[T,N] bool 股票池文件
+
+SIGNAL_ZSCORE = True                        # 个股因子逐日截面标准化
+SIGNAL_CLIP = 5.0                           # None 表示不截尾
+STATE_TRAIN_END = '2019-12-31'              # 固定在首次滚动训练结束前
+STATE_WINDOW, STATE_MIN_PERIODS = 252, 60
+STATE_CLIP, STATE_COVERAGE, STATE_MAX_GAP = 5.0, .95, 20
+
+# 市场状态候选：25个原始指标 + 4个由指数点位构造的趋势指标
+STATE_FIELDS = {
+    'moneyflow': ['active_buy_ratio', 'amount_change', 'balance_change',
+                  'etf_net_subscription_ratio', 'top_share', 'turnover'],
+    'risk': ['average_correlation', 'cross_section_dispersion', 'downside_correlation',
+             'downside_resonance', 'extreme_loss_ratio', 'limit_down_ratio',
+             'negative_return_ratio', 'realized_volatility', 'rv_ratio', 'worst_rolling_loss'],
+    'style': ['amount_share', 'beta_spread', 'growth_value_spread', 'new_high_low_share',
+              'pb_return_spread', 'pe_return_spread', 'relative_return', 'rotation_speed', 'size_spread'],
+}
+
+
+def mmap(path, dtype, shape):
+    """大文件只读映射；保留字节数检查，避免错误索引或精度导致静默错位。"""
+    if path.stat().st_size != int(np.prod(shape)) * np.dtype(dtype).itemsize:
+        raise ValueError(f'{path}: 文件大小与 {shape}, {dtype} 不匹配')
+    return np.memmap(path, dtype=dtype, mode='r', shape=shape)
+
+
+# ==================== 2. 各类数据处理 ====================
+def process_index():
+    """统一使用 signal 日期轴、原始股票轴和因子轴。"""
+    dates = pd.to_datetime(np.load(DATES_FILE, allow_pickle=True).astype(str)).to_numpy(dtype='datetime64[D]')
+    ticks = np.load(TICKS_FILE, allow_pickle=True).astype(str)
+    names = np.load(NAMES_FILE, allow_pickle=True).astype(str)
+    ids = np.flatnonzero(np.char.str_len(ticks) == 6)
+    pv = np.flatnonzero(np.char.startswith(names, 'tick') | np.char.startswith(names, 'snap') | np.char.startswith(names, 'day'))
+    fund = np.flatnonzero(np.char.startswith(names, 'fund') | np.char.startswith(names, 'con'))
+    if not len(dates) or np.isnat(dates).any() or np.any(dates[1:] <= dates[:-1]):
+        raise ValueError('因子日期轴必须有效且严格递增')
+    if not all(map(len, (ids, pv, fund))) or len(np.unique(ticks[ids])) != len(ids) or len(np.unique(names)) != len(names):
+        raise ValueError('股票或因子索引为空或重复')
+    return dates, ticks, names, ids, pv, fund
+
+
+def process_features(raw, universe=None):
+    """单日 [F,N] -> [N,F+1]，最后一列为因子覆盖率。"""
+    valid = np.isfinite(raw)
+    if universe is not None:
+        valid &= universe[None, :]
+    x = np.where(valid, raw, 0).astype(np.float32, copy=False)
+    if SIGNAL_ZSCORE:
+        count = valid.sum(axis=1, keepdims=True).clip(min=1)
+        mean = x.sum(axis=1, keepdims=True, dtype=np.float64) / count
+        x = x.astype(np.float64) - mean
+        x[~valid] = 0
+        sd = np.sqrt(np.square(x).sum(axis=1, keepdims=True) / count)
+        x = (x / np.maximum(sd, 1e-6)).astype(np.float32)
+    if SIGNAL_CLIP is not None:
+        np.clip(x, -SIGNAL_CLIP, SIGNAL_CLIP, out=x)
+    result = np.empty((x.shape[1], x.shape[0] + 1), dtype='<f4')
+    result[:, :-1], result[:, -1] = x.T, valid.mean(axis=0)
+    return result, valid.any(axis=0)
+
+
+def process_signal(signal, ids, domains, universe, out):
+    """按日连续写 NPY；不展开滑动窗口，不把全量因子放进 RAM。"""
+    t, n = len(signal), len(ids)
+    active = np.zeros((t, n), dtype=bool)
+    arrays = {name: open_memmap(out / f'{name}.npy', mode='w+', dtype=np.float32,
+                                shape=(t, n, len(cols) + 1))
+              for name, cols in domains.items()}
+    masks = {name: np.empty((t, n), dtype=bool) for name in domains}
+    for day in range(t):
+        u = None if universe is None else universe[day, ids]
+        raw = signal[day]
+        for name, cols in domains.items():
+            arrays[name][day], masks[name][day] = process_features(raw[np.ix_(cols, ids)], u)
+            active[day] |= masks[name][day]
+        if (day + 1) % 200 == 0 or day + 1 == t:
+            print(f'signal: {day+1}/{t}', flush=True)
+    for name, x in arrays.items():
+        x.flush()
+        np.save(out / f'{name}_valid.npy', masks[name])
+    np.save(out / 'active.npy', active)
+
+
+def process_vwap(ret, ids, horizon):
+    """原始 ret 已是远期收益；T+1 对齐后逐日截面标准化，缺失保留 NaN。"""
+    t = len(ret)
+    label = np.full((t, len(ids)), np.nan, dtype=np.float32)
+    # ret[t+1] 对应 T+1 买入、T+1+horizon 卖出；末端无完整收益的日期留空。
+    for day in range(max(0, t - horizon - 1)):
+        y = ret[day + 1, ids].astype(np.float64, copy=False)
+        valid = np.isfinite(y)
+        if not valid.any():
+            continue
+        x = y[valid]
+        # 先减去共同基准，避免常数截面因浮点舍入误差被放大。
+        x = x - x[0]
+        x -= x.mean()
+        std = np.sqrt(np.mean(x ** 2))
+        label[day, valid] = x / std if std > 0 else 0.0
+    return label
+
+
+def process_monitor(dates):
+    """仅用历史数据滚动标准化，最终保存 T-1 状态。"""
+    md = np.load(MONITOR_DATES, allow_pickle=True).astype('datetime64[D]')
+    k = np.count_nonzero(~np.isnat(md))
+    if np.isnat(md[:k]).any() or (~np.isnat(md[k:])).any() or np.any(md[1:k] <= md[:k-1]):
+        raise ValueError('monitor 日期轴必须严格递增，NaT 只能出现在末尾')
+    # 精确对齐原始监控日期；不能直接按行号截取或猜测偏移。
+    ix = np.searchsorted(md[:k], dates)
+    if np.any(ix >= k) or np.any(ix == 0) or np.any(md[ix] != dates):
+        raise ValueError('monitor 日期无法精确匹配或缺少上一交易日')
+
+    fields = [f'{g}/{name}' for g, names in STATE_FIELDS.items() for name in names]
+    with ZipFile(MONITOR_ZIP) as z:
+        paths = {'/'.join(p.split('/')[-2:])[:-4]: p for p in z.namelist() if p.endswith('.bin')}
+        raw = {key: np.frombuffer(z.read(paths[key]), dtype='<f4') for key in fields + ['style/index_level']}
+    if any(len(x) != len(md) for x in raw.values()):
+        raise ValueError('monitor 指标长度与原始日期轴不匹配')
+    df = pd.DataFrame({key: raw[key][:k] for key in fields}).replace([np.inf, -np.inf], np.nan)
+    price = pd.Series(raw['style/index_level'][:k]).replace([np.inf, -np.inf], np.nan)
+    price = price.where(price > 0)
+    for h in (5, 20, 60):
+        df[f'trend/index_ret_{h}'] = price / price.shift(h) - 1
+    df['trend/index_drawdown_60'] = price / price.rolling(60, min_periods=60).max() - 1
+    df = df.replace([np.inf, -np.inf], np.nan)
+
+    # 先使用完整历史标准化，再截取因子日期；均值和方差不含当日。
+    hist = df.shift(1).rolling(STATE_WINDOW, min_periods=STATE_MIN_PERIODS)
+    z = ((df - hist.mean()) / hist.std(ddof=0).where(lambda x: x > 1e-10)).clip(-STATE_CLIP, STATE_CLIP)
+    a, b = z.iloc[ix].reset_index(drop=True), z.iloc[ix-1].reset_index(drop=True)
+    train = dates <= np.datetime64(STATE_TRAIN_END)
+    if not train.any():
+        raise ValueError('市场状态筛选区间没有训练数据')
+
+    # 两种滞后版本都必须通过训练期覆盖率与连续缺失筛选。
+    def gap(s):
+        m = s.isna()
+        return m.groupby((~m).cumsum()).sum().max()
+
+    a_train, b_train = a.loc[train], b.loc[train]
+    keep = ((a_train.notna().mean() >= STATE_COVERAGE) & (b_train.notna().mean() >= STATE_COVERAGE)
+            & (a_train.apply(gap) <= STATE_MAX_GAP) & (b_train.apply(gap) <= STATE_MAX_GAP))
+    names = a.columns[keep].to_numpy(dtype=str)
+    if not len(names):
+        raise ValueError('没有市场状态指标通过训练期筛选')
+    return b[names].fillna(0).to_numpy(dtype=np.float32), names
+
+
+# ==================== 3. 输出目录与执行入口 ====================
+OUTPUT = ROOT / 'prepared_flat'
+
+
+def main():
+    dates, ticks, names, ids, pv, fund = process_index()
+    t, f, n = len(dates), len(names), len(ticks)
+    signal = mmap(SIGNAL_FILE, '<f4', (t, f, n))
+    industry = mmap(INDUSTRY_FILE, '<i4', (t, n))[:, ids]
+    industry[industry < 0] = -1
+    universe = None if UNIVERSE_FILE is None else np.load(UNIVERSE_FILE, mmap_mode='r')
+    if universe is not None and (universe.shape != (t, n) or universe.dtype != bool):
+        raise ValueError('股票池必须为原始 [T,N] bool')
+    state, state_names = process_monitor(dates)
+    OUTPUT.mkdir(parents=True, exist_ok=False)
+    domains = {'pv': pv, 'fund': fund}
+    process_signal(signal, ids, domains, universe, OUTPUT)
+    for name, x in dict(dates=dates, ticks=ticks, stock_ids=ids,
+                        industry=industry, state=state).items():
+        np.save(OUTPUT / f'{name}.npy', x)
+    labels = {}
+    for h, path in {1: VWAP1_FILE, 5: VWAP5_FILE}.items():
+        file = f'label_{h}d.npy'
+        np.save(OUTPUT / file, process_vwap(mmap(path, '<f8', (t, n)), ids, h))
+        labels[str(h)] = {'file': file, 'normalization': 'cross_section_zscore',
+                          'execution_lag': 1, 'source': str(path)}
+    # 元数据最后写入，作为完整缓存的发布标记；NPY 自带 shape/dtype。
+    meta = {'version': 1, 'labels': labels, 'features': {
+        **{name: {'file': f'{name}.npy', 'scope': 'stock',
+                  'valid': f'{name}_valid.npy', 'names': names[cols].tolist() + ['coverage']}
+           for name, cols in domains.items()},
+        'state': {'file': 'state.npy', 'scope': 'market', 'names': state_names.tolist(),
+                  'lag': 1, 'fit_end': STATE_TRAIN_END}},
+        'signal': {'zscore': SIGNAL_ZSCORE, 'clip': SIGNAL_CLIP},
+        'state_processing': {'window': STATE_WINDOW, 'min_periods': STATE_MIN_PERIODS,
+                             'clip': STATE_CLIP, 'coverage': STATE_COVERAGE, 'max_gap': STATE_MAX_GAP},
+        'excluded_factors': np.delete(names, np.r_[pv, fund]).tolist()}
+    (OUTPUT / 'metadata.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
+    print(f'完成: {OUTPUT}', flush=True)
+
+
+if __name__ == '__main__':
+    main()

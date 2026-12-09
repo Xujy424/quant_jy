@@ -13,6 +13,7 @@ from dataset.datapool import mmap
 from preprocessing.prepare_state import prepare as prepare_state
 
 
+
 def dates_array(path):
     a = np.load(path, allow_pickle=True)
     if a.ndim != 1:
@@ -181,13 +182,20 @@ def prepare_5d_label(cfg):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--root',type=Path); p.add_argument('--prepared-dir',type=Path)
-    p.add_argument('--train-end'); p.add_argument('--universe-file'); p.add_argument('--state-dir',type=Path)
-    p.add_argument('--zscore',action='store_true'); p.add_argument('--clip',type=float)
-    p.add_argument('--without-state',action='store_true'); p.add_argument('--overwrite',action='store_true')
+    p.add_argument('--root',type=Path); 
+    p.add_argument('--prepared-dir',type=Path)
+    p.add_argument('--train-end'); 
+    p.add_argument('--universe-file'); 
+    p.add_argument('--state-dir',type=Path)
+    p.add_argument('--zscore',action='store_true'); 
+    p.add_argument('--clip',type=float)
+    p.add_argument('--without-state',action='store_true'); 
+    p.add_argument('--overwrite',action='store_true')
     p.add_argument('--prepare-5d-label',action='store_true',help='只为已有缓存新增五日 VWAP 标签')
-    p.add_argument('--monitor-zip',type=Path); p.add_argument('--monitor-dates',type=Path)
-    a=p.parse_args(); c=DataConfig()
+    p.add_argument('--monitor-zip',type=Path); 
+    p.add_argument('--monitor-dates',type=Path)
+    a=p.parse_args(); 
+    c=DataConfig()
     for k in ('root','prepared_dir','train_end','universe_file','state_dir'):
         if getattr(a,k) is not None: setattr(c,k,getattr(a,k))
     if a.prepare_5d_label:
