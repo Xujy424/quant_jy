@@ -26,7 +26,7 @@ SIGNAL_ZSCORE = True                        # 个股因子逐日截面标准化
 SIGNAL_SOFT_CLIP = 5.0                      # Z-score 后软压缩；None 表示不处理
 SOFT_CLIP_SCALE = 1.0                       # 尾部压缩尺度，越小压缩越强
 STATE_TRAIN_END = '2019-12-31'              # 固定在首次滚动训练结束前
-STATE_WINDOW, STATE_MIN_PERIODS = 252, 60
+STATE_WINDOW, STATE_MIN_PERIODS = 120, 60
 STATE_CLIP, STATE_COVERAGE, STATE_MAX_GAP = 5.0, .95, 20
 
 # 市场状态候选：25个原始指标 + 4个由指数点位构造的趋势指标
