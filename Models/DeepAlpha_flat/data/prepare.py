@@ -10,6 +10,7 @@ import pandas as pd
 
 # ==================== 1. 输入数据与处理参数 ====================
 ROOT = Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk')
+LOCAL_ROOT = Path('/data/shanghai/xujiayi/workflow/data/')
 
 DATES_FILE = ROOT / 'factor_trade_dates.npy'
 TICKS_FILE = ROOT / 'stock_tick.npy'
@@ -18,9 +19,9 @@ SIGNAL_FILE = ROOT / 'signal.bin'
 VWAP1_FILE = ROOT / 'vwap_ret.bin'
 VWAP5_FILE = ROOT / 'vwap_ret_5.bin'
 # Industry 与 Monitor 共用 local 原始日期轴，行业另有 local 股票轴。
-LOCAL_DATES = ROOT / 'dates.npy'
-LOCAL_TICKS = ROOT / 'stock_ticks.npy'
-INDUSTRY_FILE = ROOT / 'industry.bin'
+LOCAL_DATES = LOCAL_ROOT / 'axis' / 'dates.npy'
+LOCAL_TICKS = LOCAL_ROOT / 'axis' / 'stock_ticks.npy'
+INDUSTRY_FILE = LOCAL_ROOT / 'stock' / 'industry' / 'industry.bin'
 INDUSTRY_DTYPE = '<f4'                     # 原始行业编码 float32
 MONITOR_ZIP = ROOT / 'monitor.zip'
 UNIVERSE_FILE = None                       # 可选：[T,N] bool 股票池文件
