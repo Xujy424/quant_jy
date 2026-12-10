@@ -221,7 +221,7 @@ def process_monitor(dates, local_dates, k, date_idx):
 
 
 # ==================== 3. 输出目录与执行入口 ====================
-OUTPUT = ROOT / 'prepared'
+OUTPUT = ROOT / 'transformer_gat_state_prepared'
 
 
 def main():
