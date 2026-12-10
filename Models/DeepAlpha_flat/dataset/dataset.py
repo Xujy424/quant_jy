@@ -25,7 +25,8 @@ class PanelDataset(Dataset):
         self.scopes = {k: self.meta['features'][k]['scope'] for k in windows}
         self.valid = {k: self.load(self.meta['features'][k]['valid']) for k in windows
                       if 'valid' in self.meta['features'][k]}
-        self.industry = self.load('industry.npy') if industry else None
+        industry_file = self.meta.get('auxiliary', {}).get('industry', {}).get('file', 'industry.npy')
+        self.industry = self.load(industry_file) if industry else None
         self.dims = {k: x.shape[-1] for k, x in self.features.items()}
         shape = (len(self.dates), len(self.stock_ids))
         if (self.label.shape != shape or self.active.shape != shape or self.label.dtype != np.float32

@@ -17,16 +17,19 @@ NAMES_FILE = ROOT / 'factor_name.npy'
 SIGNAL_FILE = ROOT / 'signal.bin'
 VWAP1_FILE = ROOT / 'vwap_ret.bin'
 VWAP5_FILE = ROOT / 'vwap_ret_5.bin'
-INDUSTRY_FILE = ROOT / 'industry_aligned.bin'
-MONITOR_ZIP = ROOT / 'monitor.zip'          # 修改为原始 monitor 压缩包实际路径
-MONITOR_DATES = ROOT / 'monitor_dates.npy' # 修改为 monitor 原始日期轴实际路径
+# Industry 与 Monitor 共用 local 原始日期轴，行业另有 local 股票轴。
+LOCAL_DATES = ROOT / 'dates.npy'
+LOCAL_TICKS = ROOT / 'stock_ticks.npy'
+INDUSTRY_FILE = ROOT / 'industry.bin'
+INDUSTRY_DTYPE = '<f4'                     # 原始行业编码 float32
+MONITOR_ZIP = ROOT / 'monitor.zip'
 UNIVERSE_FILE = None                       # 可选：[T,N] bool 股票池文件
 
 SIGNAL_ZSCORE = True                        # 个股因子逐日截面标准化
 SIGNAL_SOFT_CLIP = 5.0                      # Z-score 后软压缩；None 表示不处理
 SOFT_CLIP_SCALE = 1.0                       # 尾部压缩尺度，越小压缩越强
 STATE_TRAIN_END = '2019-12-31'              # 固定在首次滚动训练结束前
-STATE_WINDOW, STATE_MIN_PERIODS = 120, 60
+STATE_WINDOW, STATE_MIN_PERIODS = 252, 60
 STATE_CLIP, STATE_COVERAGE, STATE_MAX_GAP = 5.0, .95, 20
 
 # 市场状态候选：25个原始指标 + 4个由指数点位构造的趋势指标
@@ -137,22 +140,55 @@ def process_vwap(ret, ids, horizon, active):
     return label
 
 
-def process_monitor(dates):
-    """仅用历史数据滚动标准化，最终保存 T-1 状态。"""
-    md = np.load(MONITOR_DATES, allow_pickle=True).astype('datetime64[D]')
-    k = np.count_nonzero(~np.isnat(md))
-    if np.isnat(md[:k]).any() or (~np.isnat(md[k:])).any() or np.any(md[1:k] <= md[:k-1]):
-        raise ValueError('monitor 日期轴必须严格递增，NaT 只能出现在末尾')
-    # 精确对齐原始监控日期；不能直接按行号截取或猜测偏移。
-    ix = np.searchsorted(md[:k], dates)
-    if np.any(ix >= k) or np.any(ix == 0) or np.any(md[ix] != dates):
-        raise ValueError('monitor 日期无法精确匹配或缺少上一交易日')
+def align_local_dates(dates):
+    """local 有效日期精确映射到 Signal 日期；原始尾部预留 NaT 不参与匹配。"""
+    local = pd.to_datetime(np.load(LOCAL_DATES, allow_pickle=True).astype(str)).to_numpy(dtype='datetime64[D]')
+    k = np.count_nonzero(~np.isnat(local))
+    if np.isnat(local[:k]).any() or np.any(local[1:k] <= local[:k-1]):
+        raise ValueError('local 日期必须严格递增，NaT 只能出现在末尾')
+    ix = pd.Index(local[:k]).get_indexer(dates)
+    if np.any(ix < 0):
+        raise ValueError(f'local 缺少 Signal 日期: {dates[ix < 0][:5]}')
+    return local, k, ix
 
+
+def process_industry(ticks, ids, local_dates, date_idx):
+    """原始 local [T,N] -> Signal [T,N_selected]；按日期及股票代码精确匹配。"""
+    local_ticks = np.char.strip(np.load(LOCAL_TICKS, allow_pickle=True).astype(str))
+    # 排除预留股票位置，保留原始列索引。
+    valid = np.array([len(x) == 6 and x.isascii() and x.isdigit() and x != '000000'
+                      for x in local_ticks])
+    src = np.flatnonzero(valid)
+    index = pd.Index(local_ticks[src])
+    if not index.is_unique:
+        raise ValueError('local 有效股票代码重复')
+    pos = index.get_indexer(np.char.strip(ticks[ids]))
+    matched = pos >= 0
+    if not matched.any():
+        raise ValueError('Industry 与 Signal 没有匹配的股票代码')
+    cols = src[pos[matched]]
+    raw = mmap(INDUSTRY_FILE, INDUSTRY_DTYPE, (len(local_dates), len(local_ticks)))
+    industry = np.full((len(date_idx), len(ids)), -1, dtype=np.int32)
+    dst = np.flatnonzero(matched)
+    for day, row in enumerate(date_idx):
+        x = raw[row, cols]
+        ok = np.isfinite(x) & (x >= 0)
+        values = x[ok].astype(np.float64)
+        if np.any(values != np.floor(values)) or np.any(values > np.iinfo(np.int32).max):
+            raise ValueError('原始行业码不是 int32 范围内整数，请核实 INDUSTRY_DTYPE')
+        industry[day, dst[ok]] = values.astype(np.int32)
+    if not np.any(industry >= 0):
+        raise ValueError('对齐后无有效行业编码，请核实原始数据')
+    return industry
+
+
+def process_monitor(dates, local_dates, k, date_idx):
+    """在完整 local 历史上标准化，按 Signal 日期取 T 日市场状态。"""
     fields = [f'{g}/{name}' for g, names in STATE_FIELDS.items() for name in names]
     with ZipFile(MONITOR_ZIP) as z:
         paths = {'/'.join(p.split('/')[-2:])[:-4]: p for p in z.namelist() if p.endswith('.bin')}
         raw = {key: np.frombuffer(z.read(paths[key]), dtype='<f4') for key in fields + ['style/index_level']}
-    if any(len(x) != len(md) for x in raw.values()):
+    if any(len(x) != len(local_dates) for x in raw.values()):
         raise ValueError('monitor 指标长度与原始日期轴不匹配')
     df = pd.DataFrame({key: raw[key][:k] for key in fields}).replace([np.inf, -np.inf], np.nan)
     price = pd.Series(raw['style/index_level'][:k]).replace([np.inf, -np.inf], np.nan)
@@ -165,39 +201,39 @@ def process_monitor(dates):
     # 先使用完整历史标准化，再截取因子日期；均值和方差不含当日。
     hist = df.shift(1).rolling(STATE_WINDOW, min_periods=STATE_MIN_PERIODS)
     z = ((df - hist.mean()) / hist.std(ddof=0).where(lambda x: x > 1e-10)).clip(-STATE_CLIP, STATE_CLIP)
-    a, b = z.iloc[ix].reset_index(drop=True), z.iloc[ix-1].reset_index(drop=True)
+    state = z.iloc[date_idx].reset_index(drop=True)
     train = dates <= np.datetime64(STATE_TRAIN_END)
     if not train.any():
         raise ValueError('市场状态筛选区间没有训练数据')
 
-    # 两种滞后版本都必须通过训练期覆盖率与连续缺失筛选。
+    # 仅对实际使用的同日状态筛选训练期覆盖率与连续缺失。
     def gap(s):
         m = s.isna()
         return m.groupby((~m).cumsum()).sum().max()
 
-    a_train, b_train = a.loc[train], b.loc[train]
-    keep = ((a_train.notna().mean() >= STATE_COVERAGE) & (b_train.notna().mean() >= STATE_COVERAGE)
-            & (a_train.apply(gap) <= STATE_MAX_GAP) & (b_train.apply(gap) <= STATE_MAX_GAP))
-    names = a.columns[keep].to_numpy(dtype=str)
+    state_train = state.loc[train]
+    keep = ((state_train.notna().mean() >= STATE_COVERAGE)
+            & (state_train.apply(gap) <= STATE_MAX_GAP))
+    names = state.columns[keep].to_numpy(dtype=str)
     if not len(names):
         raise ValueError('没有市场状态指标通过训练期筛选')
-    return b[names].fillna(0).to_numpy(dtype=np.float32), names
+    return state[names].fillna(0).to_numpy(dtype=np.float32), names
 
 
 # ==================== 3. 输出目录与执行入口 ====================
-OUTPUT = ROOT / 'transformer_gat_marketstate_prepared'
+OUTPUT = ROOT / 'prepared_flat_softclip_v3'
 
 
 def main():
     dates, ticks, names, ids, pv, fund = process_index()
     t, f, n = len(dates), len(names), len(ticks)
     signal = mmap(SIGNAL_FILE, '<f4', (t, f, n))
-    industry = mmap(INDUSTRY_FILE, '<i4', (t, n))[:, ids]
-    industry[industry < 0] = -1
+    local_dates, k, date_idx = align_local_dates(dates)
+    industry = process_industry(ticks, ids, local_dates, date_idx)
     universe = None if UNIVERSE_FILE is None else np.load(UNIVERSE_FILE, mmap_mode='r')
     if universe is not None and (universe.shape != (t, n) or universe.dtype != bool):
         raise ValueError('股票池必须为原始 [T,N] bool')
-    state, state_names = process_monitor(dates)
+    state, state_names = process_monitor(dates, local_dates, k, date_idx)
     OUTPUT.mkdir(parents=True, exist_ok=False)
     domains = {'pv': pv, 'fund': fund}
     active = process_signal(signal, ids, domains, universe, OUTPUT)
@@ -218,7 +254,10 @@ def main():
                   'valid': f'{name}_valid.npy', 'names': names[cols].tolist() + ['coverage']}
            for name, cols in domains.items()},
         'state': {'file': 'state.npy', 'scope': 'market', 'names': state_names.tolist(),
-                  'lag': 1, 'fit_end': STATE_TRAIN_END}},
+                  'lag': 0, 'fit_end': STATE_TRAIN_END}},
+        'auxiliary': {'industry': {'file': 'industry.npy', 'scope': 'stock',
+                                   'missing': -1, 'alignment': 'signal_date_and_tick',
+                                   'source': str(INDUSTRY_FILE)}},
         'signal': {'zscore': SIGNAL_ZSCORE, 'clip': None,
                    'soft_clip': SIGNAL_SOFT_CLIP, 'soft_clip_scale': SOFT_CLIP_SCALE},
         'state_processing': {'window': STATE_WINDOW, 'min_periods': STATE_MIN_PERIODS,
