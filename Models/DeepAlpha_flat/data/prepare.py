@@ -23,7 +23,7 @@ LOCAL_DATES = LOCAL_ROOT / 'axis' / 'dates.npy'
 LOCAL_TICKS = LOCAL_ROOT / 'axis' / 'stock_ticks.npy'
 INDUSTRY_FILE = LOCAL_ROOT / 'stock' / 'industry' / 'industry.bin'
 INDUSTRY_DTYPE = '<f4'                     # 原始行业编码 float32
-MONITOR_ROOT = LOCAL_DATES / 'median_variables' / 'monitor'
+MONITOR_ROOT = LOCAL_ROOT / 'median_variables' / 'monitor'
 UNIVERSE_FILE = None                       # 可选：[T,N] bool 股票池文件
 
 SIGNAL_ZSCORE = True                        # 个股因子逐日截面标准化
@@ -221,7 +221,7 @@ def process_monitor(dates, local_dates, k, date_idx):
 
 
 # ==================== 3. 输出目录与执行入口 ====================
-OUTPUT = ROOT / 'transformer_gat_state_prepared'
+OUTPUT = ROOT / 'transformer_gat_marketstate_prepared'
 
 
 def main():
