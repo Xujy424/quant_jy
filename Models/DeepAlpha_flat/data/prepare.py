@@ -185,7 +185,7 @@ def process_monitor(dates):
 
 
 # ==================== 3. 输出目录与执行入口 ====================
-OUTPUT = ROOT / 'prepared_flat_softclip_v2'
+OUTPUT = ROOT / 'transformer_gat_marketstate_prepared'
 
 
 def main():
