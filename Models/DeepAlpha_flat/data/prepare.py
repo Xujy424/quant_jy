@@ -23,14 +23,14 @@ LOCAL_DATES = LOCAL_ROOT / 'axis' / 'dates.npy'
 LOCAL_TICKS = LOCAL_ROOT / 'axis' / 'stock_ticks.npy'
 INDUSTRY_FILE = LOCAL_ROOT / 'stock' / 'industry' / 'industry.bin'
 INDUSTRY_DTYPE = '<f4'                     # 原始行业编码 float32
-MONITOR_ZIP = ROOT / 'monitor.zip'
+MONITOR_ROOT = LOCAL_DATES / 'median_variables' / 'monitor'
 UNIVERSE_FILE = None                       # 可选：[T,N] bool 股票池文件
 
 SIGNAL_ZSCORE = True                        # 个股因子逐日截面标准化
 SIGNAL_SOFT_CLIP = 5.0                      # Z-score 后软压缩；None 表示不处理
 SOFT_CLIP_SCALE = 1.0                       # 尾部压缩尺度，越小压缩越强
 STATE_TRAIN_END = '2019-12-31'              # 固定在首次滚动训练结束前
-STATE_WINDOW, STATE_MIN_PERIODS = 252, 60
+STATE_WINDOW, STATE_MIN_PERIODS = 120, 60
 STATE_CLIP, STATE_COVERAGE, STATE_MAX_GAP = 5.0, .95, 20
 
 # 市场状态候选：25个原始指标 + 4个由指数点位构造的趋势指标
@@ -186,11 +186,10 @@ def process_industry(ticks, ids, local_dates, date_idx):
 def process_monitor(dates, local_dates, k, date_idx):
     """在完整 local 历史上标准化，按 Signal 日期取 T 日市场状态。"""
     fields = [f'{g}/{name}' for g, names in STATE_FIELDS.items() for name in names]
-    with ZipFile(MONITOR_ZIP) as z:
-        paths = {'/'.join(p.split('/')[-2:])[:-4]: p for p in z.namelist() if p.endswith('.bin')}
-        raw = {key: np.frombuffer(z.read(paths[key]), dtype='<f4') for key in fields + ['style/index_level']}
-    if any(len(x) != len(local_dates) for x in raw.values()):
-        raise ValueError('monitor 指标长度与原始日期轴不匹配')
+    raw = {
+        key: mmap(MONITOR_ROOT / f'{key}.bin', '<f4', (len(local_dates),))
+        for key in fields + ['style/index_level']
+    }
     df = pd.DataFrame({key: raw[key][:k] for key in fields}).replace([np.inf, -np.inf], np.nan)
     price = pd.Series(raw['style/index_level'][:k]).replace([np.inf, -np.inf], np.nan)
     price = price.where(price > 0)
@@ -222,7 +221,7 @@ def process_monitor(dates, local_dates, k, date_idx):
 
 
 # ==================== 3. 输出目录与执行入口 ====================
-OUTPUT = ROOT / 'prepared_flat_softclip_v3'
+OUTPUT = ROOT / 'prepared'
 
 
 def main():
