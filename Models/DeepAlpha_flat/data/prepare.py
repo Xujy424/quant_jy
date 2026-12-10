@@ -6,18 +6,10 @@ from numpy.lib.format import open_memmap
 
 import numpy as np
 import pandas as pd
-import os
 
 
 # ==================== 1. 输入数据与处理参数 ====================
-_LINUX_ROOT = Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk')
-_WINDOWS_ROOT = Path("Z:/")
-ROOT = Path(
-    os.environ.get(
-        "RESEARCH_DATA_ROOT",
-        _WINDOWS_ROOT if os.name == "nt" else _LINUX_ROOT,
-    )
-)
+ROOT = Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk')
 
 DATES_FILE = ROOT / 'factor_trade_dates.npy'
 TICKS_FILE = ROOT / 'stock_tick.npy'
@@ -31,7 +23,8 @@ MONITOR_DATES = ROOT / 'monitor_dates.npy' # 修改为 monitor 原始日期轴�
 UNIVERSE_FILE = None                       # 可选：[T,N] bool 股票池文件
 
 SIGNAL_ZSCORE = True                        # 个股因子逐日截面标准化
-SIGNAL_CLIP = 5.0                           # None 表示不截尾
+SIGNAL_SOFT_CLIP = 5.0                      # Z-score 后软压缩；None 表示不处理
+SOFT_CLIP_SCALE = 1.0                       # 尾部压缩尺度，越小压缩越强
 STATE_TRAIN_END = '2019-12-31'              # 固定在首次滚动训练结束前
 STATE_WINDOW, STATE_MIN_PERIODS = 252, 60
 STATE_CLIP, STATE_COVERAGE, STATE_MAX_GAP = 5.0, .95, 20
@@ -71,6 +64,17 @@ def process_index():
     return dates, ticks, names, ids, pv, fund
 
 
+def soft_clip(x, threshold, scale=1.0):
+    """原地软压缩尾部；阈值以内保持不变，NaN 保留，避免全矩阵 log 运算。"""
+    if threshold is not None:
+        mask = np.abs(x) > threshold
+        tail = x[mask]
+        x[mask] = np.copysign(
+            threshold + scale * np.log1p((np.abs(tail) - threshold) / scale), tail
+        )
+    return x
+
+
 def process_features(raw, universe=None):
     """单日 [F,N] -> [N,F+1]，最后一列为因子覆盖率。"""
     valid = np.isfinite(raw)
@@ -84,8 +88,7 @@ def process_features(raw, universe=None):
         x[~valid] = 0
         sd = np.sqrt(np.square(x).sum(axis=1, keepdims=True) / count)
         x = (x / np.maximum(sd, 1e-6)).astype(np.float32)
-    if SIGNAL_CLIP is not None:
-        np.clip(x, -SIGNAL_CLIP, SIGNAL_CLIP, out=x)
+    soft_clip(x, SIGNAL_SOFT_CLIP, SOFT_CLIP_SCALE)
     result = np.empty((x.shape[1], x.shape[0] + 1), dtype='<f4')
     result[:, :-1], result[:, -1] = x.T, valid.mean(axis=0)
     return result, valid.any(axis=0)
@@ -111,24 +114,26 @@ def process_signal(signal, ids, domains, universe, out):
         x.flush()
         np.save(out / f'{name}_valid.npy', masks[name])
     np.save(out / 'active.npy', active)
+    return active
 
 
-def process_vwap(ret, ids, horizon):
-    """原始 ret 已是远期收益；T+1 对齐后逐日截面标准化，缺失保留 NaN。"""
+def process_vwap(ret, ids, horizon, active):
+    """T+1 对齐；信号日有效股票池内截面标准化，不截尾。"""
     t = len(ret)
     label = np.full((t, len(ids)), np.nan, dtype=np.float32)
-    # ret[t+1] 对应 T+1 买入、T+1+horizon 卖出；末端无完整收益的日期留空。
     for day in range(max(0, t - horizon - 1)):
         y = ret[day + 1, ids].astype(np.float64, copy=False)
-        valid = np.isfinite(y)
-        if not valid.any():
+        # 正价格 VWAP 简单收益必须大于 -100%；无效标签不参与训练。
+        valid = active[day] & np.isfinite(y) & (y > -1.0)
+        if valid.sum() < 2:
             continue
         x = y[valid]
-        # 先减去共同基准，避免常数截面因浮点舍入误差被放大。
-        x = x - x[0]
+        x = x - x[0]  # 避免常数截面由舍入误差产生非零方差
         x -= x.mean()
         std = np.sqrt(np.mean(x ** 2))
-        label[day, valid] = x / std if std > 0 else 0.0
+        # 无截面差异的日期不提供选股监督，保留 NaN。
+        if std > 0 and np.isfinite(std):
+            label[day, valid] = x / std
     return label
 
 
@@ -180,7 +185,7 @@ def process_monitor(dates):
 
 
 # ==================== 3. 输出目录与执行入口 ====================
-OUTPUT = ROOT / 'prepared_flat'
+OUTPUT = ROOT / 'prepared_flat_softclip_v2'
 
 
 def main():
@@ -195,16 +200,18 @@ def main():
     state, state_names = process_monitor(dates)
     OUTPUT.mkdir(parents=True, exist_ok=False)
     domains = {'pv': pv, 'fund': fund}
-    process_signal(signal, ids, domains, universe, OUTPUT)
+    active = process_signal(signal, ids, domains, universe, OUTPUT)
     for name, x in dict(dates=dates, ticks=ticks, stock_ids=ids,
                         industry=industry, state=state).items():
         np.save(OUTPUT / f'{name}.npy', x)
     labels = {}
     for h, path in {1: VWAP1_FILE, 5: VWAP5_FILE}.items():
         file = f'label_{h}d.npy'
-        np.save(OUTPUT / file, process_vwap(mmap(path, '<f8', (t, n)), ids, h))
+        np.save(OUTPUT / file, process_vwap(mmap(path, '<f8', (t, n)), ids, h, active))
         labels[str(h)] = {'file': file, 'normalization': 'cross_section_zscore',
-                          'execution_lag': 1, 'source': str(path)}
+                          'execution_lag': 1, 'source': str(path),
+                          'universe': 'signal_day_active', 'soft_clip': None,
+                          'invalid_return': 'nonfinite_or_le_minus_one'}
     # 元数据最后写入，作为完整缓存的发布标记；NPY 自带 shape/dtype。
     meta = {'version': 1, 'labels': labels, 'features': {
         **{name: {'file': f'{name}.npy', 'scope': 'stock',
@@ -212,7 +219,8 @@ def main():
            for name, cols in domains.items()},
         'state': {'file': 'state.npy', 'scope': 'market', 'names': state_names.tolist(),
                   'lag': 1, 'fit_end': STATE_TRAIN_END}},
-        'signal': {'zscore': SIGNAL_ZSCORE, 'clip': SIGNAL_CLIP},
+        'signal': {'zscore': SIGNAL_ZSCORE, 'clip': None,
+                   'soft_clip': SIGNAL_SOFT_CLIP, 'soft_clip_scale': SOFT_CLIP_SCALE},
         'state_processing': {'window': STATE_WINDOW, 'min_periods': STATE_MIN_PERIODS,
                              'clip': STATE_CLIP, 'coverage': STATE_COVERAGE, 'max_gap': STATE_MAX_GAP},
         'excluded_factors': np.delete(names, np.r_[pv, fund]).tolist()}
