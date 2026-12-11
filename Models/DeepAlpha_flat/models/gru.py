@@ -21,7 +21,9 @@ class ResidualGRU(nn.Module):
             nn.init.zeros_(self.state_proj.weight)
 
     def forward(self, x):
-        x_pv, x_fund, padding = x['pv'], x['fund'], x['padding']
+        x_pv, x_fund = x['pv'], x['fund']
+        valid = x['pv_fund_valid']
+        padding = ~(valid.unsqueeze(1) if valid.ndim == 1 else valid)
         if x_pv.ndim == 2:
             x_pv, x_fund = x_pv.unsqueeze(1), x_fund.unsqueeze(1)
         h = self.pv_proj(x_pv) + self.fund_proj(x_fund)

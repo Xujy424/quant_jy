@@ -1,5 +1,5 @@
 """模型及取数声明；新增模型只需定义其窗口、掩码与 forward(x)。"""
-from .hybrid import Hybrid, prepare_hybrid_input
+from .hybrid import Hybrid
 from .gru import ResidualGRU
 
 
@@ -8,13 +8,13 @@ def input_spec(name, lookback):
         windows = {'pv': lookback, 'fund': lookback}
         if name == 'gru_state':
             windows['state'] = lookback
-        return dict(windows=windows, masks=('pv', 'fund'), padding=('pv', 'fund'))
+        return dict(windows=windows, masks={'pv_fund': lookback})
     if name not in ('base', 'concat', 'film', 'moe', 'moe_static'):
         raise ValueError(f'未知模型: {name}')
-    windows = {'pv': lookback, 'fund': 1, 'industry': 1}
+    windows = {'pv': lookback, 'fund': 1, 'industry_fund_groups': 1}
     if name in ('concat', 'film', 'moe'):
         windows['state'] = 1
-    return dict(windows=windows, masks=('pv', 'fund'), padding=('pv',), cpu_features=('industry',), prepare_input=prepare_hybrid_input)
+    return dict(windows=windows, masks={'pv': lookback, 'fund': 1})
 
 
 def build_model(name, dims, cfg):

@@ -7,7 +7,7 @@ ROOT = Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk')
 
 @dataclass
 class Config:
-    data_dir: Path = ROOT / 'prepared_flat_compact'
+    data_dir: Path = ROOT / 'prepared_flat_groups'
     output: Path = Path(__file__).resolve().parent / 'outputs'
     models: tuple = ('base', 'concat', 'film', 'moe', 'gru_base', 'gru_state')
     horizon: int = 5

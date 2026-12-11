@@ -1,4 +1,4 @@
-"""单一读取器：CPU逐日路径，CUDA日期块缓存与有界预取。"""
+"""单一读取器：密集特征日期块缓存，按日读取预计算分组与掩码。"""
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
@@ -65,9 +65,8 @@ class PanelLoader:
     def _block(self, days):
         d = self.data
         cache = {}
-        for k, l in d.windows.items():
-            if k in d.cpu_features:
-                continue
+        for k in d.features:
+            l = d.windows[k]
             start = int(days.min()) - l + 1
             a = d.features[k][start:int(days.max())+1]
             host = torch.empty(a.shape, dtype=torch.from_numpy(np.empty((), dtype=a.dtype)).dtype, pin_memory=self.cuda)
@@ -75,7 +74,7 @@ class PanelLoader:
             cache[k] = (start, host)
         samples = []
         for t in days:
-            ids, b = d.metadata(int(t))
+            ids, b = d.sample_info(int(t))
             samples.append((pin(torch.from_numpy(ids)) if self.cuda else torch.from_numpy(ids),
                             self._pin_batch(b)))
         return cache, samples
@@ -109,4 +108,4 @@ class PanelLoader:
                 yield b
                 del x, b
             del cache, host, samples
-            a = None  # 释放最后一个块张量引用（全CPU特征时同样安全）
+            a = None  # 释放最后一个块张量引用（无密集特征时同样安全）

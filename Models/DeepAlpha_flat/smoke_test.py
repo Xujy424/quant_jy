@@ -106,7 +106,7 @@ def test(root):
         assert d.active[10, 2] == False and d.active[12, 0]
         day = d.sample(10)
         if not name.startswith('gru'):
-            assert day['x']['padding'][0].all()
+            assert not day['x']['pv_valid'][0].any()
         seq = PanelLoader(d, np.arange(9,17), c, 'cpu')
         block = PanelLoader(d, np.arange(9,17), c, 'cpu')
         block.cache = True  # 不调用CUDA，测试相同分块切片/gather逻辑
@@ -120,24 +120,52 @@ def test(root):
                         torch.testing.assert_close(u,v)
                 else:
                     torch.testing.assert_close(a['x'][k],b['x'][k])
-        assert ('industry' in d.features) == (not name.startswith('gru'))
-        if 'industry' in d.features:
-            assert day['x']['industry'].dtype == torch.int32
-            assert day['x']['industry'].ndim == 1
-            for group in day['x']['industry_groups']:
-                assert day['x']['fund_valid'][group].all()
-                assert torch.unique(day['x']['industry'][group]).numel() == 1
-        assert set(d.masks) == {'pv', 'fund'}
+        hybrid = not name.startswith('gru')
+        assert ('industry_fund_groups' in d.groups) == hybrid
+        assert 'industry' not in d.features
+        if hybrid:
+            # 所有日期的预计算分组必须与原实时分组逐组完全一致。
+            ind_cache = np.load(c.data_dir/'industry.npy')
+            fund_mask = np.load(c.data_dir/'fund_valid.npy')
+            pv_mask = np.load(c.data_dir/'pv_valid.npy')
+            for t0 in range(c.lookback-1, t):
+                ids = np.flatnonzero(d.active[t0])
+                x0 = d.sample(t0)['x']
+                codes = ind_cache[t0, ids]
+                valid = (codes >= 0) & fund_mask[t0, ids]
+                expected = [np.flatnonzero(valid & (codes == g)) for g in np.unique(codes[valid])]
+                for a0, b0 in zip(x0['industry_fund_groups'], expected, strict=True):
+                    np.testing.assert_array_equal(a0.numpy(), b0)
+                np.testing.assert_array_equal(x0['pv_valid'], pv_mask[t0-c.lookback+1:t0+1, ids].T)
+                np.testing.assert_array_equal(x0['fund_valid'], fund_mask[t0, ids])
+            assert set(d.masks) == {'pv', 'fund'}
+        else:
+            assert set(d.masks) == {'pv_fund'}
+            ids = day['ids'].numpy()
+            expected = (np.load(c.data_dir/'pv_valid.npy') | np.load(c.data_dir/'fund_valid.npy'))[7:11, ids].T
+            np.testing.assert_array_equal(day['x']['pv_fund_valid'], expected)
         assert d.dims['pv']==4 and d.dims['fund']==3
         assert ('state' in d.features) == (name in ('concat','film','moe','gru_state'))
         model = build_model(name,d.dims,c).eval()
         assert torch.isfinite(model(day['x'])).all()
+    # 单日窗口仍保持原模型的 [n,1] padding 语义；全空日期和单节点组可读。
+    for name in c.models:
+        one = replace(c, lookback=1)
+        d = PanelDataset(c.data_dir, c.horizon, **input_spec(name, 1))
+        assert torch.isfinite(build_model(name, d.dims, one).eval()(d.sample(10)['x'])).all()
+    prepare.save_groups(root, 'empty_test', np.array([[1, 2], [-1, 2], [0, 0]]),
+                        np.array([[False, False], [True, True], [True, True]]),
+                        np.array([[True, True], [True, True], [False, False]]))
+    np.testing.assert_array_equal(np.load(root/'empty_test_indices.npy'), [1])
+    np.testing.assert_array_equal(np.load(root/'empty_test_group_ptr.npy'), [0, 1])
+    np.testing.assert_array_equal(np.load(root/'empty_test_day_ptr.npy'), [0, 0, 1, 1])
     # 任意名称、多维、标量及整数/布尔输入；不需要任何现有模型特征。
     import json
     path = c.data_dir/'metadata.json'
     meta = json.loads(path.read_text())
     assert set(meta) == {'features', 'labels', 'masks'}
-    assert set(meta['masks']) == {'active', 'pv', 'fund'}
+    assert set(meta['masks']) == {'active', 'pv', 'fund', 'pv_fund'}
+    np.testing.assert_array_equal(np.load(c.data_dir/'pv_fund_valid.npy'), np.load(c.data_dir/'pv_valid.npy') | np.load(c.data_dir/'fund_valid.npy'))
     assert all('valid' not in v and 'type' not in v for v in meta['features'].values())
     expected_ind = ind[-t:,:-1].copy()
     expected_ind[~np.isfinite(expected_ind)] = -1
@@ -173,12 +201,12 @@ def test(root):
     np.save(c.data_dir/'macro_ok.npy', ok)
     meta['masks']['macro_ok'] = {'file': 'macro_ok.npy', 'scope': 'market'}
     path.write_text(json.dumps(meta))
-    d = PanelDataset(c.data_dir, 5, {'chip': 3}, masks=('macro_ok',))
+    d = PanelDataset(c.data_dir, 5, {'chip': 3}, masks={'macro_ok': 3})
     assert set(d.masks) == {'macro_ok'}
     seq = PanelLoader(d, np.arange(9,17), c, 'cpu')
     block = PanelLoader(d, np.arange(9,17), c, 'cpu'); block.cache = True
     for a,b in zip(seq,block,strict=True):
-        assert a['x']['macro_ok_valid'].item() == ok[a['date_idx']]
+        np.testing.assert_array_equal(a['x']['macro_ok_valid'], ok[a['date_idx']-2:a['date_idx']+1])
         torch.testing.assert_close(a['x']['macro_ok_valid'], b['x']['macro_ok_valid'])
     (c.data_dir/'pool.npy').rename(active_file)
     meta['masks']['active']['file'] = 'active.npy'
