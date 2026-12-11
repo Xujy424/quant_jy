@@ -1,101 +1,95 @@
-# DeepAlpha：扁平化金融面板训练框架
+# DeepAlpha：通用 Feature / Label / Mask 面板框架
 
-## 1. 文件结构与职责
+## 使用方式
 
-```text
-DeepAlpha_flat/
-├── data/prepare.py         # 原始数据 → NPY面板缓存
-├── dataset/
-│   ├── dataset.py          # mmap、样本与日期切分（合并原DataPool）
-│   └── dataloader.py       # 一个Loader：逐日/日期块缓存、预取、设备传输
-├── models/
-│   ├── backbone.py         # Transformer、行业内注意力
-│   ├── hybrid.py           # Base / Concat / FiLM / MoE / MoE-Static
-│   ├── gru.py              # 全因子残差GRU，可选状态
-│   └── __init__.py         # 模型的取数窗口声明与创建
-├── config.py               # 训练实验参数
-├── losses.py               # Huber / MSE / RMSE / MAE / Pairwise
-├── trainer.py              # 训练、验证Loss选模、预测、保存
-├── main.py                 # 固定 Train / Valid / Test
-├── main_rolling.py         # 滚动、最佳权重接续、拼接OOS
-├── backtest.py              # 最终Alpha × 原始1日VWAP收益，独立回测
-└── smoke_test.py           # 小型合成数据回归测试
+- `data/prepare.py`：直接运行，生成 `ROOT/prepared_flat_compact`，不覆盖原缓存。
+- `config.py`：指定缓存、模型、训练参数和输出目录。默认5日标签、CCC损失。
+- `main.py` / `main_rolling.py`：固定划分与滚动训练；仍按最小 valid loss 恢复最佳权重，滚动窗口接续该权重。
+- `backtest.py`：保持原始1日VWAP收益回测，独立于训练Label。
+- `smoke_test.py`：CPU合成数据回归测试，无需服务器原始数据。
+
+需 NumPy、pandas、PyTorch（建议2.4+），回测绘图另需 matplotlib。运行前确认 prepare 顶部的 Local 轴与文件路径、行业 float32、Monitor float32 格式。Monitor 直接读取 `LOCAL_ROOT/median_variables/monitor` 中指定的 `.bin`，使用完整 Local 历史滚动标准化，再与 Signal 同日对齐；行业按日期、股票代码精确对齐。Signal / VWAP 的原始轴沿用 Signal 文件约定。
+
+## 统一数据协议
+
+`metadata.json` 只有 `features`、`labels`、`masks` 三个顶层字段。Feature 与 Mask 均声明 `file`、`scope`；Label 声明 `file`、`execution_lag`。可选 `names`、`processing`、`source` 用于研究追溯，`fit_end` 用于检查训练边界。原始 dtype 与 shape 来自 NPY，无需 `type` 字段。
+
+```json
+{
+  "features": {
+    "pv": {"file": "pv.npy", "scope": "stock"},
+    "fund": {"file": "fund.npy", "scope": "stock"},
+    "industry": {"file": "industry.npy", "scope": "stock"},
+    "state": {"file": "state.npy", "scope": "market", "fit_end": "2019-12-31"}
+  },
+  "labels": {"5": {"file": "label_5d.npy", "execution_lag": 1}},
+  "masks": {
+    "active": {"file": "active.npy", "scope": "stock"},
+    "pv": {"file": "pv_valid.npy", "scope": "stock"},
+    "fund": {"file": "fund_valid.npy", "scope": "stock"}
+  }
+}
 ```
 
-不再依赖 DataPool、多个 Dataset/Loader 子类、注册器或额外配置框架。模型统一接收 `model(x)`，标签 `y` 不传入模型。DataLoader 只负责取数与传输。
+公共轴文件不属于特征：`dates.npy` [T]、`ticks.npy` [N]、`stock_ids.npy` [N]（新缓存为紧凑轴 `arange(N)`，保留旧 Dataset 接口）。原始 Signal/VWAP 按完整轴 mmap，剔除日期尾部占位和任意股票占位后再计算；日期中间有空位直接报错，避免不明确的远期收益对齐。预测输出使用紧凑股票轴，回测按日期与股票代码匹配原始收益。`masks.active` 为必需的公共股票池 [T,N]；其余 Mask 只按模型声明读取。当前 prepare 的 active 是 PV/Fund 有效性并集；其他数据集可按事前股票池口径生成 active。模型选择不同 Feature 不改变共享股票池。训练 Label 在 active 中有效收益截面标准化，NaN 不填充，不使用未来收益筛选预测节点。
 
-## 2. 使用方法
+| scope | NPY shape | window=1 | window=L>1 |
+|---|---|---|---|
+| stock | [T,N,*S] | [n,*S] | [n,L,*S] |
+| market | [T,*S] | [*S] | [L,*S] |
 
-建议将新工程作为独立目录保留，不与旧 DeepAlpha_v3 的文件混合。环境需要 Python 3.10+、NumPy、pandas、PyTorch（建议 2.4+，CUDA 版本按服务器环境安装）；回测绘图另外需要 matplotlib。
+`n` 为当日 active 数；`S` 可以为空（例如行业码）、向量或多维张量（例如筹码分布）。保留 PyTorch 支持的原始 NumPy dtype（如 float32、float64、int32、bool）。`feature_shapes` 提供原始尾部维度；`dims` 为兼容现有模型的简写：标量1、向量长度、高维 tuple。独立 Mask 为 bool，shape 对应 scope 的公共轴（stock: [T,N]；market: [T]）。声明的 Mask 以当日 `<name>_valid` 传入；Mask 不必与 Feature 同名。仅 `padding` 需要与已声明的同名个股 Feature/Mask 对应，且各 Feature 窗口相同；历史有效性取并集后反转生成 [n,L] 的 padding mask。`active` 不作为模型输入，也不需要在 input_spec 中声明。Label 有效性在 Loss 中通过 isfinite 动态判断。
 
-1. 编辑 `data/prepare.py` 顶部路径，特别是 `MONITOR_ZIP`、`MONITOR_DATES`。原始 signal/industry/VWAP 的日期和股票轴沿用旧工程的约定，monitor 单独精确匹配日期。`OUTPUT` 默认 `ROOT/prepared_flat`，运行一次即可。目标目录不得已存在，防止误覆盖原数据或被中断的缓存。
-2. 编辑 `config.py`，使 `data_dir` 与上面的 `OUTPUT` 一致；`models` 可设为 `('base',)` 或其他组合，默认顺序运行六个模型。`device='cuda'` 使用当前可见GPU，`auto` 自动选择。显卡选择可用启动环境变量 `CUDA_VISIBLE_DEVICES`，并行任务请分别设置不同的 `output` 路径，避免结果文件互相覆盖。
-3. PyCharm/VS Code 直接 Run `main.py` 或 `main_rolling.py`。两者共用一套配置和训练器，无需命令行参数。已存在同名模型结果目录时需要改输出目录，防止混用旧结果。
-4. 可独立运行 `smoke_test.py` 验证本地环境与代码接口。
+## 模型按需声明输入
 
-## 3. 数据协议
+`models/__init__.py` 的 `input_spec()` 返回声明，主程序仍使用 `PanelDataset(..., **input_spec(...))`。
 
-所有模型矩阵都使用连续的 NPY + `np.load(..., mmap_mode='r')`，因子按照日期、股票、特征排列，不展开重复历史窗口。原始股票轴 `ticks` 与有效股票位置 `stock_ids` 分开保存，预测时恢复至原始股票轴。
-
-| 文件 | 形状 | 说明 |
-|---|---|---|
-| dates.npy | [T] | 日期 |
-| ticks.npy | [N_raw] | 原始股票轴 |
-| stock_ids.npy | [N] | 有效股票在原始轴的位置 |
-| pv.npy / fund.npy | [T,N,F] | 各域因子，含最后一列覆盖率 |
-| pv_valid.npy / fund_valid.npy | [T,N] | 各域有效性 |
-| active.npy | [T,N] | 两域有效性并集，不看未来标签 |
-| state.npy | [T,M] | T-1 市场状态 |
-| industry.npy | [T,N] | 行业编码，-1未知 |
-| label_1d.npy / label_5d.npy | [T,N] | 标准化训练标签 |
-| metadata.json | — | 特征文件、类型、名称、标签和预处理信息 |
-
-- Signal：逐日逐因子截面 Z-score、±5 截尾、缺失填0、保留覆盖率；仍排除原分域之外的因子（如 sjk003）。
-- VWAP：原文件已经是远期收益率，直接取 `ret[t+1]`，不重复计算收益；各期限独立每日截面 Z-score，不截尾，NaN 保留，常数截面设0。标准化使用六位股票轴内所有有限收益，与前一版口径一致；训练样本由当日 `active` 决定。1/5日末端分别保留2/6个无完整标签日期。
-- Monitor：沿用25项原始候选+4项指数趋势、过去252交易日（不含当日）标准化，最少60观测、±5 截尾、剩余缺失填0。覆盖率与连续缺失筛选截止日默认提前至2019-12-31，早于首次滚动验证期，避免用后期数据决定模型输入维度；实际保留维数以metadata为准。所有滚动窗口共用同一状态列集合。仅保存T-1版本。若提前首次测试日期，必须相应提前筛选截止并重新准备。上游monitor自身的PIT口径仍需数据提供方确认。
-- Industry：只存一份已对齐编码。
-
-由于标签已标准化，`return_scale=1.0`，Huber delta=1.0。模型评价IC/RankIC在相同有效截面下对正线性标准化不变；经济收益、净值、夏普必须由原始收益计算。旧缓存不可直接作为新版输入；旧模型早停为RankIC，本版两个入口均按最小valid loss早停，结果不能视为纯架构变更的控制变量实验。
-
-## 4. 两个训练入口
-
-### 固定划分
-
-默认 Train: 数据起点至2022-12-31；Valid: 2023；Test: 2024。60日历史窗口、5日收益，T+1成交。训练/验证样本均剔除收益退出日超过各自截止日的样本。
-
-### 滚动划分
-
-默认首次Test为2021-01-01及其后的第一个可用交易日，固定1008个交易日Train、63个交易日Valid、63个交易日Test；每次推进63个交易日，末段可以不足63日。窗口长度指日期区间，实际可训练的样本数还须扣除边界处未成熟标签及数据最初的Lookback。模型历史窗口可引用训练区间之前已知的特征。
-
-每个模型独立执行：
-
-```text
-窗口1：随机初始化 → Train → 最小Valid Loss的checkpoint W1 → Test1
-窗口2：加载W1权重 → Train → 最小Valid Loss的checkpoint W2 → Test2
-窗口3：加载W2权重 → Train → 最小Valid Loss的checkpoint W3 → Test3
-...
-拼接 Test1、Test2、Test3 ... → 统一 OOS Alpha / IC / RankIC
+```python
+# 混合模型：全部特征以同级注册方式声明
+return dict(windows={'pv': lookback, 'fund': 1, 'industry': 1},
+            masks=('pv', 'fund'), padding=('pv',), cpu_features=('industry',),
+            prepare_input=prepare_hybrid_input)
+# GRU：不读取行业或市场状态（gru_state 额外声明 state）
+return dict(windows={'pv': lookback, 'fund': lookback},
+            masks=('pv', 'fund'), padding=('pv', 'fund'))
 ```
 
-网络仅初始化一次。每个窗口训练至少一个epoch；以当期训练过的epoch中最低valid loss为准（不把续训前的epoch 0列入候选），每次结束都恢复最佳权重；AdamW和AMP scaler在新窗口重建，不传递旧动量。前一窗口测试预测不参与选模，但其已经成熟的真实标签可在随后窗口正常用于训练/验证。继承权重意味着模型可能保留更早历史的信息，这是warm-start而非独立从零滚动估计。若valid_days大于test_days，相邻验证区间会重叠；默认相等。
+`cpu_features` 与 `prepare_input` 是可选通用接口，仅当模型需 CPU 端组织少量数据时使用。回调接收当前日的有效性 mask、padding 及声明的 CPU 特征，不读取未来标签或其他大块特征。Hybrid 的行业分组在 `models/hybrid.py` 中完成：保留原始行业码，生成 `industry_groups`；未知行业及基本面无效节点不进入同行业注意力分组。Dataset/Loader 不包含 industry、state、pv、fund 等业务特判。DataLoader 只对其余请求特征做日期块缓存、预取和设备传输；CPU回调结果随 batch 传输。Model 仍统一 `model(x)`。
 
-**边界规则：** 若信号位置为t、预测期限h，则退出位置是t+1+h；训练退出必须早于Valid第一天，验证退出必须早于Test第一天。Test信号不重叠；所有测试日期均输出预测，包括最后没有完整标签的日期（不参与IC）。评价可以事后使用已成熟的测试标签，但它们不参与当期训练/选模。测试结果整体拼接后再计算ICIR，不对窗口ICIR求均值。
+新增 feature 只需生成 NPY、注册 metadata、在模型中声明相应窗口。新的模型负责自己的业务逻辑，Trainer 不需要改。并非支持任意非面板数据结构（如不定长逐笔事件）；本协议要求共享日期轴及股票轴，其他维度固定且由模型自行解释。
 
-## 5. 取数与速度
+## 旧缓存兼容与迁移（不压缩索引）
 
-`models.input_spec()` 声明 `{特征域:历史天数}`、哪些域构造联合padding以及是否需要行业图；新增模型不必改Dataset/Loader/Trainer，只需增加模型及取数声明。Dataset支持 `[T,N,F]` 个股特征和 `[T,F]` 市场特征的统一协议；其它原始数据集由其prepare转换至同一协议。当前是日频完整截面样本，不承诺适用于任意非面板数据。
+如需紧凑索引，请运行新版 prepare 生成 `prepared_flat_compact`，而非仅迁移 metadata。旧版 `prepared_flat_features` 仍可通过修改 Config.data_dir 继续使用。以下是更早的双域到三域 metadata 迁移方法，不会改变 NPY 索引或尺寸。下面代码针对上一版 features/labels 双域协议；确保 state 已同日对齐、行业已按日期和股票匹配。备份 metadata 后再修改。已迁移的三域缓存无需重复执行。
 
-- Transformer+GAT：pv读60日，fund读当日，状态版只读当日对应T-1向量。
-- GRU：pv/fund均读60日，状态版读对应的60个T-1状态向量；无状态模型不映射状态文件。
-- CUDA Loader：以32个日期为块，对每个域只取 `B+L-1` 个连续截面，直接拷入pinned buffer、单线程有界预取、一次块传GPU，再在GPU构造每日Tensor。CPU或关闭`gpu_cache`时走逐日读取路径。可调低 `block_size` 控制显存/主机锁页内存；未硬编码某张显卡。
-- AMP、梯度累积、AdamW、梯度裁剪保持支持；验证Pairwise每天固定随机股票对，使epoch之间的验证loss可比较。
+```python
+import json
+from pathlib import Path
 
-合成测试通过不代表真实服务器加速已经实测；真实GPU吞吐、显存峰值、上游数据口径仍需在服务器确认。
+p = Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk/prepared_flat_features/metadata.json')
+m = json.loads(p.read_text(encoding='utf-8'))
+if 'masks' not in m:
+    f = m['features']
+    assert f['state']['lag'] == 0
+    masks = {'active': {'file': 'active.npy', 'scope': 'stock'}}
+    for k, v in f.items():
+        if 'valid' in v:
+            masks[k] = {'file': v.pop('valid'), 'scope': v['scope']}
+        v.pop('type', None)
+        for key in ('missing', 'alignment', 'lag'):
+            if key in v:
+                v.setdefault('processing', {})[key] = v.pop(key)
+    # 保留原始 metadata，避免重复执行覆盖备份。
+    with p.with_name('metadata.features_v1.json').open('x', encoding='utf-8') as out:
+        out.write(p.read_text(encoding='utf-8'))
+    p.write_text(json.dumps({'features': f, 'labels': m['labels'], 'masks': masks},
+                            ensure_ascii=False, indent=2), encoding='utf-8')
+```
 
-## 6. 输出
+如从更早的 v3 缓存迁移，先执行之前版本的双域协议转换，再执行上述转换。未对齐或仍滞后的旧缓存必须重新 prepare，不能只迁移 metadata。
 
-`outputs/fixed/<model>/`：config.json、train_log.csv、best_model.pt、alpha.npy、alpha_dates.npy、alpha_ticks.npy、daily_metrics.csv、metrics.csv；MoE另有gate_weights.npy。
+已有预测输出不会被自动覆盖，训练输出目录必须不存在对应模型结果；需要重跑时修改 `Config.output`。
 
-`outputs/rolling/<model>/`：上述最终预测及指标（最优模型分别保存在每个窗口），另外有windows.csv和 `windows/001/`、`windows/002/` … 中的每次训练日志和最佳模型权重。windows.csv记录实际信号起止、最后标签退出日期、测试起止、最佳epoch/valid loss及warm-start来源。整体结果直接作为回测输入。各入口还生成comparison.csv。
+## 验证范围
 
-运行 `backtest.py` 前将顶部 `MODE` 设为 `fixed` 或 `rolling`，直接点击 Run。默认自动读取对应输出目录下所有已完成预测的模型，`START, END` 可选限定信号日期。只读取最终 `alpha.npy`、`alpha_dates.npy`、`alpha_ticks.npy` 与原始 `vwap_ret.bin` 及其日期和股票轴。信号日 T 对应原始收益第 T+1 行，即 VWAP[T+2]/VWAP[T+1]-1，不使用训练标签，不对收益再标准化。每日共同有效股票按原始模型分数分10组（组内等权），多空各50%敞口；每日调仓，换手按漂移后权重计算。输出IC/RankIC、ICIR/RankICIR、各组净值、多头和多空对比、年化/波动/夏普/回撤/Calmar/换手。默认不扣费，不加原始因子等权基准；缺失收益暂按零估值并记录敞口，初始建仓不计入平均换手，无真实交易约束。
+`python smoke_test.py` 覆盖合成数据的日期与行业对齐、同日市场状态、Label 标准化、7模型前向与固定训练、CCC、额外多维/整数/布尔特征、独立 Mask 按需读取、active 文件名由 metadata 决定、CPU逐日与CPU模拟日期块缓存一致、滚动最优权重接续及样本外拼接。尚未实测真实服务器文件、CUDA/AMP 或显存吞吐。

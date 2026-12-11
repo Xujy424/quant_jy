@@ -1,7 +1,17 @@
 """共享 Transformer + 行业 GAT，按模式选择融合头。"""
+import numpy as np
 import torch
 from torch import nn
 from .backbone import Backbone, head
+
+
+def prepare_hybrid_input(x):
+    """模型专属CPU图组织：仅同行业且基本面有效的节点参与行业注意力。"""
+    ind, valid = x['industry'].numpy(), x['fund_valid'].numpy()
+    eligible = (ind >= 0) & valid
+    x['industry_groups'] = tuple(torch.from_numpy(np.flatnonzero(eligible & (ind == g)))
+                                 for g in np.unique(ind[eligible]))
+    return x
 
 
 class Hybrid(nn.Module):
@@ -34,7 +44,7 @@ class Hybrid(nn.Module):
         pv = x['pv']
         if pv.ndim == 2:
             pv = pv.unsqueeze(1)
-        a, b = self.backbone(pv, x['fund'], x['industry'], x['padding'], x['fund_valid'])
+        a, b = self.backbone(pv, x['fund'], x['industry_groups'], x['padding'], x['fund_valid'])
         if self.mode == 'concat':
             return self.head(torch.cat((a, b, x['state'].expand(len(a), -1)), -1)).squeeze(-1)
         if self.mode == 'film':

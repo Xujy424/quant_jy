@@ -7,6 +7,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 from config import ROOT, Config
+from data.prepare import load_dates, load_ticks
 
 # 数据与回测设置：fixed 或 rolling；默认所有已完成预测的模型。
 MODE = 'fixed'
@@ -18,13 +19,9 @@ GROUPS = 10
 
 def load_axis(folder, dates_file, ticks_file):
     """仅保留六位股票代码；股票索引映射回原始矩阵。"""
-    dates = pd.DatetimeIndex(pd.to_datetime(np.load(folder/dates_file, allow_pickle=True).astype(str)))
-    ticks = np.load(folder/ticks_file, allow_pickle=True).astype(str)
-    ids = np.flatnonzero(np.char.str_len(ticks) == 6)
-    codes = pd.Index(ticks[ids])
-    if dates.hasnans or not dates.is_unique or not dates.is_monotonic_increasing or not codes.is_unique:
-        raise ValueError(f'日期或股票索引异常: {folder}')
-    return dates, ticks, ids, codes
+    dates = pd.DatetimeIndex(load_dates(folder/dates_file))
+    ticks, ids = load_ticks(folder/ticks_file)
+    return dates, ticks, ids, pd.Index(ticks[ids])
 
 
 def load_data(root, models_dir, start=None, end=None):
@@ -35,6 +32,7 @@ def load_data(root, models_dir, start=None, end=None):
     if path.stat().st_size != np.prod(shape)*8:
         raise ValueError('原始VWAP收益文件大小与日期/股票轴不一致')
     raw = np.memmap(path, dtype='<f8', mode='r', shape=shape)
+    dates = dates.dropna()  # 原始收益仍按完整轴 mmap；只去除尾部空位。
     common_dates, common_codes = dates, codes
     sources = {}
     for p in sorted(models_dir.iterdir()):
@@ -42,7 +40,10 @@ def load_data(root, models_dir, start=None, end=None):
             continue
         d, s, ix, c = load_axis(p, 'alpha_dates.npy', 'alpha_ticks.npy')
         a = np.load(p/'alpha.npy', mmap_mode='r')
-        if a.shape != (len(d), len(s)) or not d.isin(dates).all() or not c.isin(codes).all():
+        if a.shape != (len(d), len(s)):
+            raise ValueError(f'Alpha 文件与自身索引不匹配: {p}')
+        d = d.dropna()
+        if not d.isin(dates).all() or not c.isin(codes).all():
             raise ValueError(f'Alpha 与原始收益索引不匹配: {p}')
         sources[p.name] = (a, d, ix, c)
         common_dates = common_dates.intersection(d)

@@ -20,8 +20,16 @@ def loss_fn(pred, target, cfg, generator=None):
         i, j = i[valid].to(pred.device), j[valid].to(pred.device)
         sign = delta[valid].sign().to(pred.device)
         return F.softplus(-sign * (p[i]-p[j])).mean()
+    if cfg.loss == 'ccc' and y.max() == y.min():
+        return None
     y = y.to(pred.device, non_blocking=True)
     y = y * cfg.return_scale
+    if cfg.loss == 'ccc':
+        # FP32、总体二阶矩，常数标签没有截面监督。
+        pm, ym = p.mean(), y.mean()
+        pc, yc = p - pm, y - ym
+        den = pc.square().mean() + yc.square().mean() + (pm - ym).square()
+        return 1 - 2 * (pc * yc).mean() / den.clamp_min(1e-8)
     if cfg.loss == 'huber':
         return F.huber_loss(p, y, delta=cfg.huber_delta)
     if cfg.loss == 'mae':

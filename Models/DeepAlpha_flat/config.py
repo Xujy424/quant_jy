@@ -7,7 +7,7 @@ ROOT = Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk')
 
 @dataclass
 class Config:
-    data_dir: Path = ROOT / 'prepared_flat'
+    data_dir: Path = ROOT / 'prepared_flat_compact'
     output: Path = Path(__file__).resolve().parent / 'outputs'
     models: tuple = ('base', 'concat', 'film', 'moe', 'gru_base', 'gru_state')
     horizon: int = 5
@@ -28,7 +28,7 @@ class Config:
     gat_layers: int = 1
     dropout: float = .1
     # 训练（标签已截面标准化，不再乘100）
-    loss: str = 'huber'
+    loss: str = 'ccc'
     return_scale: float = 1.
     huber_delta: float = 1.
     pairs: int = 16384

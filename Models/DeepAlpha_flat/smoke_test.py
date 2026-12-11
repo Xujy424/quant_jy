@@ -2,7 +2,6 @@
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
 import numpy as np
 import pandas as pd
 import torch
@@ -38,19 +37,44 @@ def test(root):
     y[13] = np.nan
     y.tofile(root/'vwap_ret.bin')
     (y*2).tofile(root/'vwap_ret_5.bin')
-    ind = np.tile(np.arange(n, dtype='<i4') % 3, (t, 1))
-    ind[:, 3] = -1
-    ind.tofile(root/'industry_aligned.bin')
-    np.save(root/'monitor_dates.npy', md)
-    with ZipFile(root/'monitor.zip', 'w') as z:
-        for group, fields in prepare.STATE_FIELDS.items():
-            for name in fields:
-                z.writestr(f'monitor/{group}/{name}.bin', rng.normal(size=len(md)).astype('<f4').tobytes())
-        z.writestr('monitor/style/index_level.bin', (100*np.exp(rng.normal(0,.01,len(md)).cumsum())).astype('<f4').tobytes())
-    for key in ('DATES_FILE','TICKS_FILE','NAMES_FILE','SIGNAL_FILE','VWAP1_FILE','VWAP5_FILE','INDUSTRY_FILE','MONITOR_ZIP','MONITOR_DATES','OUTPUT'):
+    # Local日期更长、股票乱序，并有预留空位；行业使用原始float32。
+    order = np.arange(n)[::-1]
+    local_ticks = ticks[order]
+    np.save(root/'dates.npy', md)
+    np.save(root/'stock_ticks.npy', local_ticks)
+    ind = np.tile(np.arange(n, dtype='<f4') % 3, (len(md), 1))
+    ind[:, 3] = np.nan
+    ind[:, order].tofile(root/'industry.bin')
+    monitor = root/'monitor'
+    for group, fields in prepare.STATE_FIELDS.items():
+        (monitor/group).mkdir(parents=True, exist_ok=True)
+        for name in fields:
+            rng.normal(size=len(md)).astype('<f4').tofile(monitor/group/f'{name}.bin')
+    (100*np.exp(rng.normal(0,.01,len(md)).cumsum())).astype('<f4').tofile(monitor/'style/index_level.bin')
+    for key in ('DATES_FILE','TICKS_FILE','NAMES_FILE','SIGNAL_FILE','VWAP1_FILE','VWAP5_FILE','INDUSTRY_FILE','LOCAL_DATES','LOCAL_TICKS','MONITOR_ROOT','OUTPUT'):
         setattr(prepare, key, root / getattr(prepare,key).name)
     prepare.STATE_TRAIN_END = str(dates[18])
+    # Factor 尾部日期及中间/末尾股票占位；占位数据故意非空，确认不参与统计。
+    padded_dates = np.r_[dates, np.full(3, np.datetime64('NaT', 'D'))]
+    padded_ticks = np.insert(ticks, 3, '000000')
+    src_cols = np.delete(np.arange(n + 1), 3)
+    padded_raw = np.full((t+3, f, n+1), 123., dtype='<f4')
+    padded_raw[:t, :, src_cols] = raw
+    padded_raw.tofile(root/'signal.bin')
+    np.save(root/'factor_trade_dates.npy', padded_dates)
+    np.save(root/'stock_tick.npy', padded_ticks)
+    for h, r in ((1, y), (5, y*2)):
+        padded_y = np.full((t+3, n+1), .99, dtype='<f8')
+        padded_y[:t, src_cols] = r
+        padded_y.tofile(root/('vwap_ret.bin' if h == 1 else 'vwap_ret_5.bin'))
     prepare.main()
+    np.testing.assert_array_equal(np.load(prepare.OUTPUT/'dates.npy'), dates)
+    np.testing.assert_array_equal(np.load(prepare.OUTPUT/'ticks.npy'), ticks[:-1])
+    np.testing.assert_array_equal(np.load(prepare.OUTPUT/'stock_ids.npy'), np.arange(n-1))
+    for name, cols in {'pv': np.arange(3), 'fund': np.arange(3,5)}.items():
+        expected = [prepare.process_features(raw[i,cols,:-1]) for i in range(t)]
+        np.testing.assert_array_equal(np.load(prepare.OUTPUT/f'{name}.npy'), np.stack([v[0] for v in expected]))
+        np.testing.assert_array_equal(np.load(prepare.OUTPUT/f'{name}_valid.npy'), np.stack([v[1] for v in expected]))
     c = Config(data_dir=prepare.OUTPUT, output=root/'outputs', models=('base','concat','film','moe','moe_static','gru_base','gru_state'),
                horizon=5, lookback=4, train_end=str(dates[31]), valid_end=str(dates[47]), test_end=str(dates[-1]),
                rolling_first_test=str(dates[40]), train_days=24, valid_days=12, test_days=11,
@@ -60,12 +84,20 @@ def test(root):
     for h, r in ((1,y),(5,y*2)):
         a = np.load(c.data_dir/f'label_{h}d.npy')
         assert np.isnan(a[-h-1:]).all() and np.isnan(a[12]).all()
-        np.testing.assert_allclose(a[11], 0)
+        assert np.isnan(a[11]).all()
         for i in (0, 10, 20):
-            v = r[i+1,:-1]
+            v = r[i+1,:-1].copy()
+            v[~np.load(c.data_dir/'active.npy')[i]] = np.nan
             np.testing.assert_allclose(a[i], (v-np.nanmean(v))/np.nanstd(v), atol=1e-6, equal_nan=True)
     state = np.load(c.data_dir/'state.npy')
     assert state.shape == (t,29) and np.isfinite(state).all()
+    # T日状态用T日原值及此前252日统计量，排除额外滞后。
+    key = 'moneyflow/active_buy_ratio'
+    x = pd.Series(np.fromfile(monitor/f'{key}.bin', dtype='<f4'))
+    hist = x.shift(1).rolling(252, min_periods=60)
+    expected = ((x-hist.mean())/hist.std(ddof=0)).clip(-5,5).iloc[-t:].to_numpy(np.float32)
+    np.testing.assert_allclose(state[:,0], expected, atol=1e-6)
+
     # CPU逐日与同一分块算法（在CPU模拟缓存）的逐值一致性。
     for name in c.models:
         d = PanelDataset(c.data_dir, c.horizon, **input_spec(name,c.lookback))
@@ -83,15 +115,78 @@ def test(root):
             torch.testing.assert_close(a['y'],b['y'],equal_nan=True)
             torch.testing.assert_close(a['ids'],b['ids'])
             for k in a['x']:
-                if k=='industry':
+                if isinstance(a['x'][k], tuple):
                     for u,v in zip(a['x'][k],b['x'][k],strict=True):
                         torch.testing.assert_close(u,v)
                 else:
                     torch.testing.assert_close(a['x'][k],b['x'][k])
+        assert ('industry' in d.features) == (not name.startswith('gru'))
+        if 'industry' in d.features:
+            assert day['x']['industry'].dtype == torch.int32
+            assert day['x']['industry'].ndim == 1
+            for group in day['x']['industry_groups']:
+                assert day['x']['fund_valid'][group].all()
+                assert torch.unique(day['x']['industry'][group]).numel() == 1
+        assert set(d.masks) == {'pv', 'fund'}
         assert d.dims['pv']==4 and d.dims['fund']==3
         assert ('state' in d.features) == (name in ('concat','film','moe','gru_state'))
         model = build_model(name,d.dims,c).eval()
         assert torch.isfinite(model(day['x'])).all()
+    # 任意名称、多维、标量及整数/布尔输入；不需要任何现有模型特征。
+    import json
+    path = c.data_dir/'metadata.json'
+    meta = json.loads(path.read_text())
+    assert set(meta) == {'features', 'labels', 'masks'}
+    assert set(meta['masks']) == {'active', 'pv', 'fund'}
+    assert all('valid' not in v and 'type' not in v for v in meta['features'].values())
+    expected_ind = ind[-t:,:-1].copy()
+    expected_ind[~np.isfinite(expected_ind)] = -1
+    np.testing.assert_array_equal(np.load(c.data_dir/'industry.npy'), expected_ind)
+    extra = {
+        'chip': (rng.normal(size=(t,n-1,4,3)).astype(np.float32), 'stock'),
+        'class_code': (rng.integers(0,4,size=(t,n-1),dtype=np.int32), 'stock'),
+        'macro': (rng.normal(size=(t,2,3)).astype(np.float64), 'market'),
+        'flag': (rng.random(t)>.5, 'market'),
+    }
+    for key,(arr,scope) in extra.items():
+        np.save(c.data_dir/f'{key}.npy',arr)
+        meta['features'][key] = {'file': f'{key}.npy', 'scope': scope}
+    path.write_text(json.dumps(meta))
+    d = PanelDataset(c.data_dir, 5, {'chip': 3, 'class_code': 2, 'macro': 3, 'flag': 1})
+    assert d.feature_shapes['chip'] == (4,3) and d.feature_shapes['class_code'] == ()
+    assert set(d.features) == set(extra) and not d.masks
+    assert not any(k.endswith('_valid') for k in d.sample(10)['x'])
+    seq = PanelLoader(d, np.arange(9,17), c, 'cpu')
+    block = PanelLoader(d, np.arange(9,17), c, 'cpu'); block.cache = True
+    for a,b in zip(seq,block,strict=True):
+        for key in extra:
+            torch.testing.assert_close(a['x'][key],b['x'][key])
+        assert a['x']['chip'].shape[1:] == (3,4,3)
+        assert a['x']['class_code'].dtype == torch.int32
+        assert a['x']['macro'].dtype == torch.float64
+        assert a['x']['flag'].dtype == torch.bool
+    # 独立 Mask 不要求同名 Feature；active 文件名也由 metadata 控制。
+    active_file = c.data_dir/'active.npy'
+    active_file.rename(c.data_dir/'pool.npy')
+    meta['masks']['active']['file'] = 'pool.npy'
+    ok = rng.random(t) > .2
+    np.save(c.data_dir/'macro_ok.npy', ok)
+    meta['masks']['macro_ok'] = {'file': 'macro_ok.npy', 'scope': 'market'}
+    path.write_text(json.dumps(meta))
+    d = PanelDataset(c.data_dir, 5, {'chip': 3}, masks=('macro_ok',))
+    assert set(d.masks) == {'macro_ok'}
+    seq = PanelLoader(d, np.arange(9,17), c, 'cpu')
+    block = PanelLoader(d, np.arange(9,17), c, 'cpu'); block.cache = True
+    for a,b in zip(seq,block,strict=True):
+        assert a['x']['macro_ok_valid'].item() == ok[a['date_idx']]
+        torch.testing.assert_close(a['x']['macro_ok_valid'], b['x']['macro_ok_valid'])
+    (c.data_dir/'pool.npy').rename(active_file)
+    meta['masks']['active']['file'] = 'active.npy'
+    path.write_text(json.dumps(meta))
+    v = torch.tensor([-1., 0., 1.])
+    assert torch.isclose(loss_fn(v, v, c), torch.tensor(0.))
+    assert torch.isclose(loss_fn(-v, v, c), torch.tensor(2.))
+    assert loss_fn(v, torch.ones(3), c) is None
     d = PanelDataset(c.data_dir,c.horizon,**input_spec('base',c.lookback))
     pair = replace(c,loss='pairwise')
     val = PanelLoader(d,np.arange(16,20),pair,'cpu')
@@ -106,7 +201,13 @@ def test(root):
         log = pd.read_csv(p/'train_log.csv'); met = pd.read_csv(p/'metrics.csv').iloc[0]
         assert met.best_epoch == log.valid_loss.idxmin()+1
         assert np.isclose(met.valid_loss_best,log.valid_loss.min())
-        a = np.load(p/'alpha.npy'); assert a.shape==(22,n) and np.isnan(a[:,-1]).all()
+        a = np.load(p/'alpha.npy'); assert a.shape==(22,n-1)
+    # 紧凑 Alpha 对齐原始含空位 VWAP 轴，尾部不能被预留日期延长。
+    from backtest import load_data
+    dates_bt, alphas, returns = load_data(root, c.output/'fixed')
+    np.testing.assert_array_equal(dates_bt.to_numpy(dtype='datetime64[D]'), dates[48:-2])
+    np.testing.assert_array_equal(returns, y[49:-1,:-1])
+    assert all(a.shape == (20,n-1) for a in alphas.values())
     # 真实rolling入口，核验下一窗口确实收到上一个最佳checkpoint。
     import main_rolling as mr
     import trainer
@@ -139,7 +240,7 @@ def test(root):
         mr.run_window=original
     p=c.output/'rolling'/'gru_state'
     np.testing.assert_array_equal(np.load(p/'alpha_dates.npy'),dates[40:])
-    assert np.load(p/'alpha.npy').shape==(30,n)
+    assert np.load(p/'alpha.npy').shape==(30,n-1)
     windows=pd.read_csv(p/'windows.csv'); assert windows.test_days.tolist()==[11,11,8] and windows.best_epoch.tolist()==[1,1,1]
     for s in rolling_splits(d,c):
         tr,va,te=s; assert tr[-1]+d.offset<va[0] and va[-1]+d.offset<te[0]

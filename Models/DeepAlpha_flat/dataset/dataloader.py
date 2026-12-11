@@ -66,9 +66,11 @@ class PanelLoader:
         d = self.data
         cache = {}
         for k, l in d.windows.items():
+            if k in d.cpu_features:
+                continue
             start = int(days.min()) - l + 1
             a = d.features[k][start:int(days.max())+1]
-            host = torch.empty(a.shape, dtype=torch.float32, pin_memory=self.cuda)
+            host = torch.empty(a.shape, dtype=torch.from_numpy(np.empty((), dtype=a.dtype)).dtype, pin_memory=self.cuda)
             np.copyto(host.numpy(), a)
             cache[k] = (start, host)
         samples = []
@@ -106,4 +108,5 @@ class PanelLoader:
                 b['x'] = x
                 yield b
                 del x, b
-            del cache, host, samples, a
+            del cache, host, samples
+            a = None  # 释放最后一个块张量引用（全CPU特征时同样安全）
