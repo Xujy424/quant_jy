@@ -2,7 +2,7 @@
 from dataclasses import replace
 import pandas as pd
 from config import Config, FixedSplit, RollingSplit
-from Models.info.panel_dataset import PanelDataset
+from dataset import PanelDataset
 from models import build_model, input_spec
 from trainer import device_for, seed_all, write_config, run_window, save_results
 

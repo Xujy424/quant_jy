@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch import nn
-from Models.info.panel_dataloader import PanelLoader
+from dataloader import PanelLoader
 from losses import loss_fn
 
 

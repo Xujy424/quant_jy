@@ -7,8 +7,8 @@ import pandas as pd
 import torch
 from config import Config, FixedSplit, RollingSplit
 from data import prepare
-from Models.info.panel_dataset import PanelDataset
-from Models.info.panel_dataloader import PanelLoader
+from dataset import PanelDataset
+from dataloader import PanelLoader
 from models import input_spec, build_model
 from main import run, make_splits
 from trainer import valid_loss
