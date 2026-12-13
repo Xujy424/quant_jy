@@ -15,6 +15,16 @@ def ccc(p, y, generator=None, return_scale=1.):
     return 1 - 2 * (pc * yc).mean() / den.clamp_min(1e-8)
 
 
+def ic(p, y, generator=None):
+    """1-Pearson IC；FP32，总体二阶矩，常数标签跳过。"""
+    if y.max() == y.min():
+        return None
+    y = y.to(p.device, non_blocking=True)
+    p, y = p - p.mean(), y - y.mean()
+    den = (p.square().mean() * y.square().mean()).clamp_min(1e-12).sqrt()
+    return 1 - (p * y).mean() / den
+
+
 def pairwise(p, y, generator=None, pairs=16384):
     # CPU 采样并剔除同收益股票对，避免动态 GPU 布尔索引。
     i, j = torch.randint(len(p), (2, pairs), generator=generator)
@@ -37,6 +47,7 @@ def rmse(p, y):
 
 LOSSES = {
     'ccc': ccc,
+    'ic': ic,
     'pairwise': pairwise,
     'mse': partial(pointwise, F.mse_loss),
     'mae': partial(pointwise, F.l1_loss),

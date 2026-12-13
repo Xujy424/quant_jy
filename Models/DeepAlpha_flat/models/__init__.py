@@ -1,9 +1,12 @@
 """模型及取数声明；新增模型只需定义其窗口、掩码与 forward(x)。"""
 from .hybrid import Hybrid
 from .gru import ResidualGRU
+from .baseline import Linear, MLP
 
 
 def input_spec(name, lookback):
+    if name in ('linear', 'mlp'):
+        return dict(windows={'pv': 1, 'fund': 1})
     if name in ('gru_base', 'gru_state'):
         windows = {'pv': lookback, 'fund': lookback}
         if name == 'gru_state':
@@ -18,6 +21,10 @@ def input_spec(name, lookback):
 
 
 def build_model(name, dims, cfg):
+    if name == 'linear':
+        return Linear(dims, cfg)
+    if name == 'mlp':
+        return MLP(dims, cfg)
     if name in ('gru_base', 'gru_state'):
         return ResidualGRU((dims['pv'], dims['fund'], dims.get('state', 0)),
                            cfg.hidden, cfg.layers, cfg.dropout)
