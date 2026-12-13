@@ -3,7 +3,7 @@ from pathlib import Path
 import warnings
 import numpy as np
 import pandas as pd
-from dataset import PanelLoader
+from dataloader import PanelLoader
 
 
 class Lasso:
