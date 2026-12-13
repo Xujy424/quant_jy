@@ -5,7 +5,7 @@ main / main_rolling
           ├── 构建 Train / Valid / Test Loader
           │
           ├── fit()
-          │     ├── 初始化 Optimizer、GradScaler
+          │     ├── 初始化 Optimizer、Scheduler、GradScaler
           │     │
           │     ├── 循环 Epoch
           │     │     ├── train_epoch()
@@ -15,6 +15,7 @@ main / main_rolling
           │     │     │     └── 梯度累积及参数更新
           │     │     │
           │     │     ├── valid_loss()
+          │     │     ├── Scheduler.step(Valid Loss)
           │     │     ├── 保存最小 Valid Loss 权重
           │     │     └── Early Stopping
           │     │
@@ -31,7 +32,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch import nn
-from dataloader import PanelLoader
+from dataset import PanelLoader
 from losses import loss_fn
 
 
@@ -124,21 +125,46 @@ def valid_loss(model, loader, cfg, device):
     return mean_loss(losses)
 
 
+def build_optimizer(model, cfg):
+    """统一构建优化器，学习率及权重衰减由 Config 控制。"""
+    optimizers = {'adamw': torch.optim.AdamW, 'adam': torch.optim.Adam,
+                  'sgd': torch.optim.SGD}
+    return optimizers[cfg.optimizer](model.parameters(), lr=cfg.lr,
+                                     weight_decay=cfg.weight_decay)
+
+
+def build_scheduler(optimizer, cfg):
+    """验证损失进入平台期时降低学习率；None 保留固定学习率。"""
+    if cfg.scheduler is None:
+        return None
+    if cfg.scheduler != 'plateau':
+        raise ValueError(f'未知学习率调度器: {cfg.scheduler}')
+    return torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode='min', **cfg.scheduler_params)
+
+
 def fit(model, loaders, cfg, out, device):
-    """每个窗口新建优化器，网络继承上一窗口最优权重。"""
+    """每个窗口新建优化器与调度器，网络继承上一窗口最优权重。"""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     model.to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    optimizer = build_optimizer(model, cfg)
+    scheduler = build_scheduler(optimizer, cfg)
     scaler = torch.amp.GradScaler('cuda', enabled=cfg.amp and device.type == 'cuda')
     best, best_epoch, log = float('inf'), 0, []
     path = out / 'best_model.pt'
     for epoch in range(1, cfg.epochs+1):
+        lr = optimizer.param_groups[0]['lr']
         tr = train_epoch(model, loaders[0], optimizer, scaler, cfg, device)
         va = valid_loss(model, loaders[1], cfg, device)
-        log.append(dict(epoch=epoch, train_loss=tr, valid_loss=va))
+        if scheduler is not None:
+            scheduler.step(va)
+        next_lr = optimizer.param_groups[0]['lr']
+        log.append(dict(epoch=epoch, train_loss=tr, valid_loss=va,
+                        lr=lr, next_lr=next_lr))
         pd.DataFrame(log).to_csv(out/'train_log.csv', index=False)
-        print(f'epoch={epoch:03d} train_loss={tr:.6f} valid_loss={va:.6f}', flush=True)
+        print(f'epoch={epoch:03d} train_loss={tr:.6f} valid_loss={va:.6f} '
+              f'lr={lr:.2e} next_lr={next_lr:.2e}', flush=True)
         if va < best:
             best, best_epoch = va, epoch
             torch.save(model.state_dict(), path)

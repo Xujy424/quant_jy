@@ -49,6 +49,14 @@ class Config:
     # LightGBM 原生参数（树数、早停轮数独立于神经网络）
     lgb_params: dict = field(default_factory=dict)
 
+    # 优化器与学习率调度（仅 PyTorch 模型）
+    optimizer: str = 'adamw'
+    scheduler: str | None = 'plateau'  # None：固定学习率
+    scheduler_params: dict = field(default_factory=lambda: dict(
+        factor=.5, patience=2, threshold=1e-5,
+        threshold_mode='abs', min_lr=1e-6,
+    ))
+
     # 训练
     epochs: int = 50
     patience: int = 6
