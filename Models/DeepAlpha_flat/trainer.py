@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch import nn
-from dataloader import PanelLoader
+from dataset import PanelLoader
 from losses import loss_fn
 
 
@@ -165,6 +165,8 @@ def predict(model, loader, cfg, device):
 
 
 def run_window(model, data, splits, cfg, out, device):
+    if hasattr(model, 'fit_window'):
+        return model.fit_window(data, splits, cfg, out)
     loaders = [PanelLoader(data, ix, cfg, device, shuffle=i == 0) for i, ix in enumerate(splits)]
     best = fit(model, loaders, cfg, out, device)
     return best, predict(model, loaders[2], cfg, device)
@@ -185,7 +187,8 @@ def save_results(out, data, predictions, model, extra=None):
     np.save(out/'alpha.npy', np.concatenate([p[1] for p in predictions]))
     np.save(out/'alpha_dates.npy', data.dates[ix])
     np.save(out/'alpha_ticks.npy', data.ticks)
-    result = dict(parameters=sum(p.numel() for p in model.parameters()), predicted_days=len(ix))
+    result = dict(parameters=sum(p.numel() for p in model.parameters()) if isinstance(model, nn.Module) else None,
+                  predicted_days=len(ix))
     result.update(extra or {})
     pd.DataFrame([result]).to_csv(out/'metrics.csv', index=False)
     print(result, flush=True)

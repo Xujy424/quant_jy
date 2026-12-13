@@ -28,12 +28,14 @@ def make_splits(data, split):
 
 
 def run(cfg):
-    device = device_for(cfg)
     root = cfg.output / cfg.split.mode
     results = []
     for name in cfg.models:
         # 支持全模型同一损失，也支持按模型选择损失。
         c = replace(cfg, loss=cfg.loss[name]) if isinstance(cfg.loss, dict) else cfg
+        if name in ('lasso', 'lightgbm'):
+            c = replace(c, device='cpu')
+        device = device_for(c)
         seed_all(c.seed)
         data = PanelDataset(c.data_dir, c.horizon, **input_spec(name, c.lookback))
         splits = list(make_splits(data, c.split))
@@ -62,7 +64,8 @@ def run(cfg):
                     test_start=data.dates[te[0]], 
                     test_end=data.dates[te[-1]],
                     train_days=len(tr), valid_days=len(va), test_days=len(te),
-                    warm_start='random' if i == 1 else f'windows/{i-1:03d}/best_model.pt', **best
+                    warm_start=('fresh' if not getattr(model, 'warm_start', True) else
+                                'random' if i == 1 else f'windows/{i-1:03d}/best_model.pt'), **best
                 ))
                 pd.DataFrame(rows).to_csv(out/'windows.csv', index=False)
         extra = {'windows': len(splits)} if rolling else best

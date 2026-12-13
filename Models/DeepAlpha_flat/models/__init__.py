@@ -2,10 +2,12 @@
 from .hybrid import Hybrid
 from .gru import ResidualGRU
 from .baseline import Linear, MLP
+from .lightgbm_model import LightGBM
+from .lasso_model import Lasso
 
 
 def input_spec(name, lookback):
-    if name in ('linear', 'mlp'):
+    if name in ('linear', 'mlp', 'lasso', 'lightgbm'):
         return dict(windows={'pv': 1, 'fund': 1})
     if name in ('gru_base', 'gru_state'):
         windows = {'pv': lookback, 'fund': lookback}
@@ -21,6 +23,10 @@ def input_spec(name, lookback):
 
 
 def build_model(name, dims, cfg):
+    if name == 'lasso':
+        return Lasso(dims, cfg)
+    if name == 'lightgbm':
+        return LightGBM(dims, cfg)
     if name == 'linear':
         return Linear(dims, cfg)
     if name == 'mlp':

@@ -46,6 +46,9 @@ class Config:
     loss: str | dict = 'ccc'
     loss_params: dict = field(default_factory=dict)
 
+    # LightGBM 原生参数（树数、早停轮数独立于神经网络）
+    lgb_params: dict = field(default_factory=dict)
+
     # 训练
     epochs: int = 50
     patience: int = 6
