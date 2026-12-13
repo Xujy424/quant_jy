@@ -1,37 +1,52 @@
-"""实验配置：修改此处，直接运行 main.py 或 main_rolling.py。"""
-from dataclasses import dataclass
+"""实验配置：选择时间划分及损失，统一运行 main.py。"""
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk')
 
 
 @dataclass
+class FixedSplit:
+    start: str | None = None
+    train_end: str = '2022-12-31'
+    valid_end: str = '2023-12-31'
+    test_end: str = '2024-12-31'
+    mode: str = field(default='fixed', init=False)
+
+
+@dataclass
+class RollingSplit:
+    first_test: str = '2021-01-01'
+    test_end: str = '2024-12-31'
+    train_days: int = 1008
+    valid_days: int = 63
+    test_days: int = 63
+    mode: str = field(default='rolling', init=False)
+
+
+@dataclass
 class Config:
-    data_dir: Path = ROOT / 'prepared_flat_groups'
+    # 数据与实验
+    data_dir: Path = ROOT / 'transformer_gat_marketstate_prepared'
     output: Path = Path(__file__).resolve().parent / 'outputs'
     models: tuple = ('base', 'concat', 'film', 'moe', 'gru_base', 'gru_state')
     horizon: int = 5
     lookback: int = 60
-    # 固定划分（日期均为包含端点的交易日上界）
-    train_end: str = '2022-12-31'
-    valid_end: str = '2023-12-31'
-    test_end: str = '2024-12-31'
-    # 滚动划分：交易日数；测试块不重叠，最后一块可不足 test_days
-    rolling_first_test: str = '2021-01-01'
-    train_days: int = 1008
-    valid_days: int = 63
-    test_days: int = 63
+    split: FixedSplit | RollingSplit = field(default_factory=FixedSplit)
+    # 滚动模式：将上一行的 FixedSplit 改为 RollingSplit
+
     # 模型
     hidden: int = 128
     heads: int = 4
     layers: int = 2
     gat_layers: int = 1
     dropout: float = .1
-    # 训练（标签已截面标准化，不再乘100）
-    loss: str = 'ccc'
-    return_scale: float = 1.
-    huber_delta: float = 1.
-    pairs: int = 16384
+
+    # 优化目标：普通损失名称，或 model（模型自定义损失）
+    loss: str | dict = 'ccc'
+    loss_params: dict = field(default_factory=dict)
+
+    # 训练
     epochs: int = 50
     patience: int = 6
     lr: float = 3e-4
@@ -40,6 +55,8 @@ class Config:
     seed: int = 42
     device: str = 'auto'
     amp: bool = True
+
+    # 读数
     block_size: int = 32
     gpu_cache: bool = True
     prefetch: bool = True

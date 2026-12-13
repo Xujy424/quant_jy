@@ -97,7 +97,8 @@ class PanelLoader:
                         x[name] = a[end-window:end] if window > 1 else a[end-1]
                 for name, (base, nodes) in groups.items():
                     _, gp, dp = d.groups[name]
-                    x[name] = tuple(nodes[s] for s in d.group_slices(gp, dp, t, base))
+                    x[name] = tuple(nodes[gp[i]-base:gp[i+1]-base]
+                                    for i in range(dp[t], dp[t+1]))
                 yield dict(x=x, y=torch.from_numpy(d.label[t, ids[j]]),
                            ids=torch.from_numpy(d.stock_ids[ids[j]]), date_idx=t)
                 del x, ix

@@ -5,12 +5,12 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pandas as pd
 import torch
-from config import Config
+from config import Config, FixedSplit, RollingSplit
 from data import prepare
-from dataset import PanelDataset, PanelLoader
+from Models.info.panel_dataset import PanelDataset
+from Models.info.panel_dataloader import PanelLoader
 from models import input_spec, build_model
-from main import run as fixed
-from main_rolling import run as rolling, rolling_splits
+from main import run, make_splits
 from trainer import valid_loss
 from losses import loss_fn
 
@@ -76,9 +76,8 @@ def test(root):
         np.testing.assert_array_equal(np.load(prepare.OUTPUT/f'{name}.npy'), np.stack([v[0] for v in expected]))
         np.testing.assert_array_equal(np.load(prepare.OUTPUT/f'{name}_valid.npy'), np.stack([v[1] for v in expected]))
     c = Config(data_dir=prepare.OUTPUT, output=root/'outputs', models=('base','concat','film','moe','moe_static','gru_base','gru_state'),
-               horizon=5, lookback=4, train_end=str(dates[31]), valid_end=str(dates[47]), test_end=str(dates[-1]),
-               rolling_first_test=str(dates[40]), train_days=24, valid_days=12, test_days=11,
-               hidden=8, heads=2, layers=2, epochs=2, patience=2, accum=3, pairs=64,
+               horizon=5, lookback=4, split=FixedSplit(train_end=str(dates[31]), valid_end=str(dates[47]), test_end=str(dates[-1])),
+               hidden=8, heads=2, layers=2, epochs=2, patience=2, accum=3,
                device='cpu', amp=False, block_size=5, prefetch=True)
     # 两种期限：原始远期收益只平移、截面标准化；最后h+1行缺失。
     for h, r in ((1,y),(5,y*2)):
@@ -104,7 +103,7 @@ def test(root):
         tr, va, te = d.split(0,32,48,t)
         assert tr[-1]+d.offset < 32 and va[-1]+d.offset < 48 and te[-1]==t-1
         assert d.active[10, 2] == False and d.active[12, 0]
-        day = d.sample(10)
+        day = next(iter(PanelLoader(d, [10], c, 'cpu')))
         if not name.startswith('gru'):
             assert not day['x']['pv_valid'][0].any()
         seq = PanelLoader(d, np.arange(9,17), c, 'cpu')
@@ -120,17 +119,39 @@ def test(root):
                         torch.testing.assert_close(u,v)
                 else:
                     torch.testing.assert_close(a['x'][k],b['x'][k])
+        # 随机非连续日期，使用原始 mmap 独立验证索引结果。
+        shuffled = PanelLoader(d, [14, 9, 16, 10, 12, 11], c, 'cpu', shuffle=True)
+        shuffled.cache = True
+        for batch in shuffled:
+            t0 = batch['date_idx']
+            ix = np.flatnonzero(d.active[t0])
+            np.testing.assert_array_equal(batch['ids'], d.stock_ids[ix])
+            np.testing.assert_array_equal(batch['y'], d.label[t0, ix])
+            for key, (arr, scope, window) in d.dense.items():
+                expected = arr[t0-window+1:t0+1]
+                if scope == 'stock':
+                    expected = expected[:, ix].swapaxes(0, 1)
+                    if window == 1:
+                        expected = expected[:, 0]
+                elif window == 1:
+                    expected = expected[0]
+                np.testing.assert_array_equal(batch['x'][key], expected)
+            for key, (nodes, gp, dp) in d.groups.items():
+                expected = [nodes[gp[i]:gp[i+1]] for i in range(dp[t0], dp[t0+1])]
+                for actual, ref in zip(batch['x'][key], expected, strict=True):
+                    np.testing.assert_array_equal(actual, ref)
         hybrid = not name.startswith('gru')
         assert ('industry_fund_groups' in d.groups) == hybrid
-        assert 'industry' not in d.features
+        assert 'industry' not in d.dense
         if hybrid:
             # 所有日期的预计算分组必须与原实时分组逐组完全一致。
             ind_cache = np.load(c.data_dir/'industry.npy')
             fund_mask = np.load(c.data_dir/'fund_valid.npy')
             pv_mask = np.load(c.data_dir/'pv_valid.npy')
-            for t0 in range(c.lookback-1, t):
+            for batch in PanelLoader(d, np.arange(c.lookback-1, t), c, 'cpu'):
+                t0 = batch['date_idx']
                 ids = np.flatnonzero(d.active[t0])
-                x0 = d.sample(t0)['x']
+                x0 = batch['x']
                 codes = ind_cache[t0, ids]
                 valid = (codes >= 0) & fund_mask[t0, ids]
                 expected = [np.flatnonzero(valid & (codes == g)) for g in np.unique(codes[valid])]
@@ -138,21 +159,21 @@ def test(root):
                     np.testing.assert_array_equal(a0.numpy(), b0)
                 np.testing.assert_array_equal(x0['pv_valid'], pv_mask[t0-c.lookback+1:t0+1, ids].T)
                 np.testing.assert_array_equal(x0['fund_valid'], fund_mask[t0, ids])
-            assert set(d.masks) == {'pv', 'fund'}
+            assert set(d.mask_windows) == {'pv', 'fund'}
         else:
-            assert set(d.masks) == {'pv_fund'}
+            assert set(d.mask_windows) == {'pv_fund'}
             ids = day['ids'].numpy()
             expected = (np.load(c.data_dir/'pv_valid.npy') | np.load(c.data_dir/'fund_valid.npy'))[7:11, ids].T
             np.testing.assert_array_equal(day['x']['pv_fund_valid'], expected)
         assert d.dims['pv']==4 and d.dims['fund']==3
-        assert ('state' in d.features) == (name in ('concat','film','moe','gru_state'))
+        assert ('state' in d.dense) == (name in ('concat','film','moe','gru_state'))
         model = build_model(name,d.dims,c).eval()
         assert torch.isfinite(model(day['x'])).all()
     # 单日窗口仍保持原模型的 [n,1] padding 语义；全空日期和单节点组可读。
     for name in c.models:
         one = replace(c, lookback=1)
         d = PanelDataset(c.data_dir, c.horizon, **input_spec(name, 1))
-        assert torch.isfinite(build_model(name, d.dims, one).eval()(d.sample(10)['x'])).all()
+        assert torch.isfinite(build_model(name, d.dims, one).eval()(next(iter(PanelLoader(d, [10], c, 'cpu')))['x'])).all()
     prepare.save_groups(root, 'empty_test', np.array([[1, 2], [-1, 2], [0, 0]]),
                         np.array([[False, False], [True, True], [True, True]]),
                         np.array([[True, True], [True, True], [False, False]]))
@@ -165,7 +186,7 @@ def test(root):
     meta = json.loads(path.read_text())
     assert set(meta) == {'features', 'labels', 'masks'}
     assert set(meta['masks']) == {'active', 'pv', 'fund', 'pv_fund'}
-    np.testing.assert_array_equal(np.load(c.data_dir/'pv_fund_valid.npy'), np.load(c.data_dir/'pv_valid.npy') | np.load(c.data_dir/'fund_valid.npy'))
+    np.testing.assert_array_equal(np.load(c.data_dir/meta['masks']['pv_fund']['file']), np.load(c.data_dir/'pv_valid.npy') | np.load(c.data_dir/'fund_valid.npy'))
     assert all('valid' not in v and 'type' not in v for v in meta['features'].values())
     expected_ind = ind[-t:,:-1].copy()
     expected_ind[~np.isfinite(expected_ind)] = -1
@@ -181,9 +202,9 @@ def test(root):
         meta['features'][key] = {'file': f'{key}.npy', 'scope': scope}
     path.write_text(json.dumps(meta))
     d = PanelDataset(c.data_dir, 5, {'chip': 3, 'class_code': 2, 'macro': 3, 'flag': 1})
-    assert d.feature_shapes['chip'] == (4,3) and d.feature_shapes['class_code'] == ()
-    assert set(d.features) == set(extra) and not d.masks
-    assert not any(k.endswith('_valid') for k in d.sample(10)['x'])
+    assert d.dims['chip'] == (4,3) and d.dims['class_code'] == 1
+    assert set(d.dense) == set(extra) and not d.mask_windows
+    assert not any(k.endswith('_valid') for k in next(iter(PanelLoader(d, [10], c, 'cpu')))['x'])
     seq = PanelLoader(d, np.arange(9,17), c, 'cpu')
     block = PanelLoader(d, np.arange(9,17), c, 'cpu'); block.cache = True
     for a,b in zip(seq,block,strict=True):
@@ -202,7 +223,7 @@ def test(root):
     meta['masks']['macro_ok'] = {'file': 'macro_ok.npy', 'scope': 'market'}
     path.write_text(json.dumps(meta))
     d = PanelDataset(c.data_dir, 5, {'chip': 3}, masks={'macro_ok': 3})
-    assert set(d.masks) == {'macro_ok'}
+    assert set(d.mask_windows) == {'macro_ok'}
     seq = PanelLoader(d, np.arange(9,17), c, 'cpu')
     block = PanelLoader(d, np.arange(9,17), c, 'cpu'); block.cache = True
     for a,b in zip(seq,block,strict=True):
@@ -212,18 +233,48 @@ def test(root):
     meta['masks']['active']['file'] = 'active.npy'
     path.write_text(json.dumps(meta))
     v = torch.tensor([-1., 0., 1.])
-    assert torch.isclose(loss_fn(v, v, c), torch.tensor(0.))
-    assert torch.isclose(loss_fn(-v, v, c), torch.tensor(2.))
-    assert loss_fn(v, torch.ones(3), c) is None
+    assert torch.isclose(loss_fn(v, v, 'ccc'), torch.tensor(0.))
+    assert torch.isclose(loss_fn(-v, v, 'ccc'), torch.tensor(2.))
+    assert loss_fn(v, torch.ones(3), 'ccc') is None
     d = PanelDataset(c.data_dir,c.horizon,**input_spec('base',c.lookback))
-    pair = replace(c,loss='pairwise')
+    pair = replace(c,loss='pairwise',loss_params={'pairs': 64})
     val = PanelLoader(d,np.arange(16,20),pair,'cpu')
     model = build_model('base',d.dims,pair)
     assert valid_loss(model,val,pair,torch.device('cpu')) == valid_loss(model,val,pair,torch.device('cpu'))
-    assert loss_fn(torch.zeros(3),torch.ones(3),pair) is None
+    assert loss_fn(torch.zeros(3),torch.ones(3),'pairwise',pair.loss_params) is None
+    # 自定义目标：一次 forward 的中间结果参与损失；训练和验证共用入口。
+    from trainer import batch_loss, train_epoch, fit, predict
+    class AuxModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.tensor(.2))
+        def forward(self, x):
+            h = x['v'] * self.w
+            return {'pred': h, 'hidden': h}
+        def compute_loss(self, output, target, generator=None, penalty=.1):
+            base = loss_fn(output['pred'], target, 'mse')
+            return None if base is None else base + penalty * output['hidden'].float().square().mean()
+    custom = replace(c, loss='model', loss_params={'penalty': .1}, accum=3)
+    m = AuxModel()
+    b = {'x': {'v': torch.tensor([1., 2., 3.])}, 'y': torch.tensor([.1, .2, float('nan')]), 'date_idx': 1}
+    expected = ((m.w-.1)**2)*2.5 + .1*m.w.square()*14/3
+    torch.testing.assert_close(batch_loss(m,b,custom,torch.device('cpu')),expected)
+    assert np.isclose(valid_loss(m,[b],custom,torch.device('cpu')), expected.item())
+    # SGD 参考：累积3个有效日、跳过无效日、最后2日取均值；裁剪一致。
+    reference = AuxModel(); reference.load_state_dict(m.state_dict())
+    opt = torch.optim.SGD(m.parameters(), lr=.01)
+    opt_ref = torch.optim.SGD(reference.parameters(), lr=.01)
+    batches = [b, b, dict(b, y=torch.full((3,),float('nan'))), b, b, b]
+    train_epoch(m,batches,opt,torch.amp.GradScaler('cuda',enabled=False),custom,torch.device('cpu'))
+    for count in (3,2):
+        opt_ref.zero_grad(set_to_none=True)
+        torch.stack([batch_loss(reference,b,custom,torch.device('cpu')) for _ in range(count)]).mean().backward()
+        torch.nn.utils.clip_grad_norm_(reference.parameters(),1.)
+        opt_ref.step()
+    torch.testing.assert_close(m.w,reference.w)
     # 训练只读prepared，原始数据移走仍可运行。
     (root/'signal.bin').rename(root/'signal.hidden')
-    fixed(c)
+    run(c)
     for name in c.models:
         p = c.output/'fixed'/name
         log = pd.read_csv(p/'train_log.csv'); met = pd.read_csv(p/'metrics.csv').iloc[0]
@@ -237,7 +288,7 @@ def test(root):
     np.testing.assert_array_equal(returns, y[49:-1,:-1])
     assert all(a.shape == (20,n-1) for a in alphas.values())
     # 真实rolling入口，核验下一窗口确实收到上一个最佳checkpoint。
-    import main_rolling as mr
+    import main as mr
     import trainer
     from unittest.mock import patch
     original = mr.run_window
@@ -260,17 +311,18 @@ def test(root):
         state=torch.load(last,map_location='cpu',weights_only=True)
         for k,v in model.state_dict().items(): torch.testing.assert_close(v,state[k])
         return best,pred
+    rc = replace(c, models=('gru_state',), split=RollingSplit(first_test=str(dates[40]), test_end=str(dates[-1]), train_days=24, valid_days=12, test_days=11))
     mr.run_window=checked
     try:
         with patch('trainer.valid_loss', forced_nonlast_best):
-            rolling(replace(c,models=('gru_state',)))
+            run(rc)
     finally:
         mr.run_window=original
     p=c.output/'rolling'/'gru_state'
     np.testing.assert_array_equal(np.load(p/'alpha_dates.npy'),dates[40:])
     assert np.load(p/'alpha.npy').shape==(30,n-1)
     windows=pd.read_csv(p/'windows.csv'); assert windows.test_days.tolist()==[11,11,8] and windows.best_epoch.tolist()==[1,1,1]
-    for s in rolling_splits(d,c):
+    for s in make_splits(d,rc.split):
         tr,va,te=s; assert tr[-1]+d.offset<va[0] and va[-1]+d.offset<te[0]
     for i in range(1,4):
         l=pd.read_csv(p/'windows'/f'{i:03d}'/'train_log.csv')

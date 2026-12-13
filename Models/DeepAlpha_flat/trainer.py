@@ -1,4 +1,28 @@
-"""与模型解耦的训练、最小验证损失选模、预测和统一结果输出。"""
+"""统一训练、最小验证损失选模、样本外预测及输出。
+main / main_rolling
+    │
+    └── run_window()
+          ├── 构建 Train / Valid / Test Loader
+          │
+          ├── fit()
+          │     ├── 初始化 Optimizer、GradScaler
+          │     │
+          │     ├── 循环 Epoch
+          │     │     ├── train_epoch()
+          │     │     │     ├── Forward
+          │     │     │     ├── Loss
+          │     │     │     ├── Backward
+          │     │     │     └── 梯度累积及参数更新
+          │     │     │
+          │     │     ├── valid_loss()
+          │     │     ├── 保存最小 Valid Loss 权重
+          │     │     └── Early Stopping
+          │     │
+          │     └── 恢复最佳模型权重
+          │
+          └── predict()
+                └── 输出 Test Alpha
+"""
 import json
 import random
 from dataclasses import asdict
@@ -7,7 +31,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch import nn
-from dataset import PanelLoader
+from Models.info.panel_dataloader import PanelLoader
 from losses import loss_fn
 
 
@@ -37,6 +61,22 @@ def forward(model, x, cfg, device):
         return model(x)
 
 
+def prediction(output):
+    return output['pred'] if isinstance(output, dict) else output
+
+
+def batch_loss(model, batch, cfg, device, generator=None):
+    """前向仅一次；模型可返回预测张量，或含 pred 及中间结果的字典。"""
+    target = batch['y']
+    if target.numel() == 0 or (cfg.loss != 'model' and target.numel() < 2):
+        return None
+    output = forward(model, batch['x'], cfg, device)
+    # Loss 在 autocast 外计算；自定义损失负责 FP32、标签对齐与有效性判断。
+    if cfg.loss == 'model':
+        return model.compute_loss(output, target, generator=generator, **cfg.loss_params)
+    return loss_fn(prediction(output), target, cfg.loss, cfg.loss_params, generator)
+
+
 def train_epoch(model, loader, optimizer, scaler, cfg, device):
     model.train()
     optimizer.zero_grad(set_to_none=True)
@@ -44,6 +84,7 @@ def train_epoch(model, loader, optimizer, scaler, cfg, device):
 
     def step(n):
         scaler.unscale_(optimizer)
+        # 尾部不足 accum 天时，恢复实际有效天数的平均梯度。
         if n != cfg.accum:
             for p in model.parameters():
                 if p.grad is not None:
@@ -54,16 +95,14 @@ def train_epoch(model, loader, optimizer, scaler, cfg, device):
         optimizer.zero_grad(set_to_none=True)
 
     for i, b in enumerate(loader, 1):
-        if b['y'].numel() >= 2:
-            pred = forward(model, b['x'], cfg, device)
-            loss = loss_fn(pred, b['y'], cfg)
-            if loss is not None:
-                scaler.scale(loss/cfg.accum).backward()
-                losses.append(loss.detach())
-                pending += 1
-                if pending == cfg.accum:
-                    step(pending)
-                    pending = 0
+        loss = batch_loss(model, b, cfg, device)
+        if loss is not None:
+            scaler.scale(loss/cfg.accum).backward()
+            losses.append(loss.detach())
+            pending += 1
+            if pending == cfg.accum:
+                step(pending)
+                pending = 0
         if i == 1 or i % 100 == 0 or i == len(loader):
             print(f'train {i}/{len(loader)}', flush=True)
     if pending:
@@ -75,21 +114,18 @@ def train_epoch(model, loader, optimizer, scaler, cfg, device):
 def valid_loss(model, loader, cfg, device):
     model.eval()
     losses = []
-    generator = torch.Generator() if cfg.loss == 'pairwise' else None
+    generator = torch.Generator()
     for b in loader:
-        if b['y'].numel() < 2:
-            continue
-        # Pairwise 验证固定每日采样对，避免随机采样改变最优epoch。
-        if generator is not None:
-            generator.manual_seed(cfg.seed + b['date_idx'])
-        loss = loss_fn(forward(model, b['x'], cfg, device), b['y'], cfg, generator)
+        # 固定每日随机采样，验证损失可跨 epoch 比较。
+        generator.manual_seed(cfg.seed + b['date_idx'])
+        loss = batch_loss(model, b, cfg, device, generator)
         if loss is not None:
             losses.append(loss)
     return mean_loss(losses)
 
 
 def fit(model, loaders, cfg, out, device):
-    """每次fit新建优化器；model可带入上一窗口最优权重。"""
+    """每个窗口新建优化器，网络继承上一窗口最优权重。"""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     model.to(device)
@@ -109,39 +145,23 @@ def fit(model, loaders, cfg, out, device):
         if epoch-best_epoch >= cfg.patience:
             print(f'early stopping: best_epoch={best_epoch}', flush=True)
             break
-    # 此权重用于当期test，同时也是下一窗口唯一 warm-start 来源。
     model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
     return dict(best_epoch=best_epoch, valid_loss_best=best)
 
 
-def correlations(pred, y):
-    m = np.isfinite(pred) & np.isfinite(y)
-    a, b = pred[m], y[m]
-    if len(a) < 3 or a.std() == 0 or b.std() == 0:
-        return np.nan, np.nan
-    return np.corrcoef(a, b)[0, 1], np.corrcoef(pd.Series(a).rank(), pd.Series(b).rank())[0, 1]
-
-
 @torch.inference_mode()
 def predict(model, loader, cfg, device):
+    """仅预测 Alpha，不使用未来标签，不计算评价指标。"""
     model.eval()
-    dates, alpha, rows, gates = [], [], [], []
-    data = loader.data
+    dates, alpha = [], []
     for b in loader:
         ids, t = b['ids'].numpy(), b['date_idx']
-        p = forward(model, b['x'], cfg, device).float().cpu().numpy() if len(ids) else np.empty(0, np.float32)
-        y = b['y'].numpy()
-        ic, ric = correlations(p, y)
-        a = np.full(len(data.ticks), np.nan, np.float32)
-        a[ids] = p
-        alpha.append(a)
+        a = np.full(len(loader.data.ticks), np.nan, np.float32)
+        if len(ids):
+            a[ids] = prediction(forward(model, b['x'], cfg, device)).float().cpu().numpy()
         dates.append(t)
-        rows.append(dict(date_idx=t, date=data.dates[t], ic=ic, rankic=ric, n_label=int(np.isfinite(y).sum())))
-        if hasattr(model, 'gate_weights'):
-            w = model.gate_weights(b['x'])
-            if w is not None:
-                gates.append(w.float().cpu().numpy())
-    return np.array(dates), np.stack(alpha), pd.DataFrame(rows), np.stack(gates) if gates else None
+        alpha.append(a)
+    return np.array(dates), np.stack(alpha)
 
 
 def run_window(model, data, splits, cfg, out, device):
@@ -152,27 +172,20 @@ def run_window(model, data, splits, cfg, out, device):
 
 def write_config(out, cfg, name, data):
     out.mkdir(parents=True, exist_ok=False)
-    settings = dict(asdict(cfg), model_name=name, prepared_metadata=data.meta, windows=data.windows)
+    settings = dict(asdict(cfg), model_name=name, prepared_metadata=data.meta,
+                    windows=data.windows, mask_windows=data.mask_windows)
     (out/'config.json').write_text(json.dumps(settings, default=str, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def save_results(out, data, predictions, model, extra=None):
-    """先拼接所有样本外日期，再计算整体指标；不对各窗口ICIR取平均。"""
+    """拼接无重叠样本外预测，保留训练摘要；收益及 IC 交给 backtest。"""
     ix = np.concatenate([p[0] for p in predictions])
     if np.any(np.diff(ix) != 1):
         raise ValueError('测试日期有重复或断档')
-    frame = pd.concat([p[2] for p in predictions], ignore_index=True)
     np.save(out/'alpha.npy', np.concatenate([p[1] for p in predictions]))
     np.save(out/'alpha_dates.npy', data.dates[ix])
     np.save(out/'alpha_ticks.npy', data.ticks)
-    if predictions[0][3] is not None:
-        np.save(out/'gate_weights.npy', np.concatenate([p[3] for p in predictions]))
-    frame.to_csv(out/'daily_metrics.csv', index=False)
-    result = dict(IC=frame.ic.mean(), RankIC=frame.rankic.mean(),
-                  ICIR_daily=frame.ic.mean()/frame.ic.std() if frame.ic.std() > 0 else np.nan,
-                  RankICIR_daily=frame.rankic.mean()/frame.rankic.std() if frame.rankic.std() > 0 else np.nan,
-                  parameters=sum(p.numel() for p in model.parameters()),
-                  evaluated_days=int(frame.rankic.notna().sum()), predicted_days=len(ix))
+    result = dict(parameters=sum(p.numel() for p in model.parameters()), predicted_days=len(ix))
     result.update(extra or {})
     pd.DataFrame([result]).to_csv(out/'metrics.csv', index=False)
     print(result, flush=True)
