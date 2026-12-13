@@ -85,6 +85,8 @@ class Lasso:
             p = x @ weights + bias
             if cfg.loss == 'mse':
                 total += ((p-y[:, None])**2).mean(0)
+            elif cfg.loss == 'mae':
+                total += np.abs(p-y[:, None]).mean(0)
             else:
                 pm, ym = p.mean(0), y.mean()
                 pc, yc = p-pm, y-ym
@@ -97,8 +99,8 @@ class Lasso:
 
     def fit_window(self, data, splits, cfg, out):
         from threadpoolctl import threadpool_limits
-        if cfg.loss not in ('ccc', 'mse'):
-            raise ValueError('Lasso 支持 ccc 或 mse 选模；训练固定 L2+L1')
+        if cfg.loss not in ('ccc', 'mse', 'mae'):
+            raise ValueError('Lasso 支持 ccc、mse 或 mae 选模；训练固定 L2+L1')
         if set(cfg.loss_params)-{'return_scale'} or not np.isfinite(cfg.loss_params.get('return_scale', 1.)) or cfg.loss_params.get('return_scale', 1.) == 0:
             raise ValueError('Lasso 仅支持非零有限 return_scale')
         out = Path(out)

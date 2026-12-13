@@ -63,6 +63,8 @@ class LightGBM:
         p, y = np.asarray(pred, dtype=np.float64), np.asarray(y, dtype=np.float64)
         if loss == 'mse':
             return float(mean((p-y)**2).mean())
+        if loss == 'mae':
+            return float(mean(np.abs(p-y)).mean())
         pm, ym = mean(p), mean(y)
         cov = mean(p*y) - pm*ym
         den = mean(p*p) + mean(y*y) - 2*pm*ym
@@ -70,8 +72,8 @@ class LightGBM:
 
     def fit_window(self, data, splits, cfg, out):
         import lightgbm as lgb
-        if cfg.loss not in ('ccc', 'mse'):
-            raise ValueError('LightGBM 支持 ccc 或 mse 验证指标；训练目标固定为 L2')
+        if cfg.loss not in ('ccc', 'mse', 'mae'):
+            raise ValueError('LightGBM 支持 ccc、mse 或 mae 验证指标；训练目标固定为 L2')
         if set(cfg.loss_params) - {'return_scale'} or not np.isfinite(cfg.loss_params.get('return_scale', 1.)) or cfg.loss_params.get('return_scale', 1.) == 0:
             raise ValueError('LightGBM 仅支持非零有限 return_scale')
         out = Path(out)
