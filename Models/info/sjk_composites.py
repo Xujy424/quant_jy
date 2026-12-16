@@ -56,33 +56,41 @@ def _save(name, dates, ticks, values, data_root):
     return path
 
 
-def calculate_equal(source=ROOT, data_root=DATA_ROOT):
-    """Z-score each factor cross-section, average available factors, save sjk_equal.bin."""
+def calculate_equal(source=ROOT, data_root=DATA_ROOT, block_size=16):
+    """Compute and save the equal-weight composite in date blocks."""
     dates, ticks, signal = _load(source)
-    x = _standardize(signal)
-    count = np.isfinite(x).sum(axis=1)
-    values = np.divide(np.nansum(x, axis=1), count,
-                       out=np.full((len(dates), len(ticks)), np.nan), where=count > 0)
+    values = np.full((len(dates), len(ticks)), np.nan, dtype=np.float32)
+    for start in range(0, len(dates), block_size):
+        stop = min(start + block_size, len(dates))
+        x = _standardize(signal[start:stop])
+        count = np.isfinite(x).sum(axis=1)
+        np.divide(np.nansum(x, axis=1), count,
+                  out=values[start:stop], where=count > 0)
+        del x
+        print(f'sjk_equal: {stop}/{len(dates)}', flush=True)
     return _save('sjk_equal', dates, ticks, values, data_root)
 
 
-def calculate_weight(source=ROOT, data_root=DATA_ROOT, window=252, min_periods=60, lag=1):
-    """Signed rolling ICIR weights; normalize by available absolute weights.
-
-    factor_ic is shifted by lag sessions before use (default one session).
-    Missing or zero-volatility ICIR receives zero weight.
-    """
+def calculate_weight(source=ROOT, data_root=DATA_ROOT, window=252,
+                     min_periods=60, lag=1, block_size=16):
+    """Compute and save the signed rolling ICIR composite in date blocks."""
     dates, ticks, signal = _load(source)
-    ic = np.memmap(Path(source) / 'factor_ic.bin', dtype='float32', mode='r', shape=signal.shape[:2])
+    ic = np.memmap(Path(source) / 'factor_ic.bin', dtype='float32',
+                   mode='r', shape=signal.shape[:2])
     rolling = pd.DataFrame(np.where(np.isfinite(ic), ic, np.nan)).rolling(window, min_periods=min_periods)
-    ir = (rolling.mean() / rolling.std().replace(0, np.nan)).shift(lag).to_numpy()
-    x = _standardize(signal)
-    weights = np.where(np.isfinite(ir), ir, 0).astype(np.float32)[:, :, None]
-    denom = np.sum(np.isfinite(x) * np.abs(weights), axis=1)
-    np.nan_to_num(x, copy=False)
-    x *= weights
-    values = np.divide(x.sum(axis=1), denom,
-                       out=np.full((len(dates), len(ticks)), np.nan), where=denom > 0)
+    ir = (rolling.mean() / rolling.std().replace(0, np.nan)).shift(lag).to_numpy(dtype=np.float32)
+    ir = np.where(np.isfinite(ir), ir, 0)
+    values = np.full((len(dates), len(ticks)), np.nan, dtype=np.float32)
+    for start in range(0, len(dates), block_size):
+        stop = min(start + block_size, len(dates))
+        x = _standardize(signal[start:stop])
+        denom = np.einsum('tfn,tf->tn', np.isfinite(x), np.abs(ir[start:stop]), optimize=True)
+        np.nan_to_num(x, copy=False)
+        x *= ir[start:stop, :, None]
+        np.divide(x.sum(axis=1), denom,
+                  out=values[start:stop], where=denom > 0)
+        del x
+        print(f'sjk_icir: {stop}/{len(dates)}', flush=True)
     return _save('sjk_icir', dates, ticks, values, data_root)
 
 
