@@ -28,6 +28,7 @@ def basic_info(
         domain="universe", 
         name='equal',
         horizon=1,
+        normalization="equal",
     ):
     """计算组合远期超额收益、覆盖率和换手；多日周期使用非重叠持有窗口。
     Params: 
@@ -72,6 +73,23 @@ def basic_info(
         holds = short_mask.div(short_count, axis=0).fillna(0)
     else:
         raise ValueError("construction 必须为 longshort、long 或 short")
+
+    if normalization == "factor":
+        def leg(group):
+            raw = base.alpha.abs().where(base.group_codes.eq(group), 0).fillna(0)
+            return raw.div(raw.sum(axis=1).replace(0, np.nan), axis=0).fillna(0)
+        long_w, short_w = leg(group_numbers[0]), leg(group_numbers[-1])
+        future = base.labels[horizon]
+        long_ret = (long_w * future).sum(axis=1, min_count=1).where(long_w.sum(axis=1).gt(0) & ~(long_w.gt(0) & ~np.isfinite(future)).any(axis=1))
+        short_ret = (short_w * future).sum(axis=1, min_count=1).where(short_w.sum(axis=1).gt(0) & ~(short_w.gt(0) & ~np.isfinite(future)).any(axis=1))
+        if construction == "longshort":
+            holds, excess = long_w - short_w, long_ret - short_ret
+        elif construction == "long":
+            holds, excess = long_w, long_ret - benchmark_ret
+        else:
+            holds, excess = short_w, benchmark_ret - short_ret
+    elif normalization != "equal":
+        raise ValueError("normalization must be equal or factor")
 
     if horizon > 1:
         holds = holds.loc[base.report_start:].iloc[::horizon]

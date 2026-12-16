@@ -101,7 +101,7 @@ def _fit_industry(x, y, q, a0, b0, la, lb):
     return (a, b)
 
 @njit(cache=True)
-def _daily_qstd(pb, roe, industry):
+def _daily_qstd(pb, roe, industry, gamma=1.0):
     """不足 100 个有效 PB/ROE 样本时不拟合，行业代码保持原 0—30。"""
     out = np.full(pb.shape, np.nan, dtype=np.float32)
     ok = np.isfinite(pb) & (pb > 0) & np.isfinite(roe)
@@ -130,7 +130,7 @@ def _daily_qstd(pb, roe, industry):
             coef[j, 0], coef[j, 1] = (a, b)
         for k in range(len(loc)):
             pred = np.sort(coef[:, 0] + xh[k] * coef[:, 1])
-            out[ids[loc[k]]] = (pred[9] - yh[k]) / max(pred[17] - pred[1], 1e-08)
+            out[ids[loc[k]]] = (pred[9] - yh[k]) / max(pred[17] - pred[1], 1e-08) ** gamma
     return out
 
 
