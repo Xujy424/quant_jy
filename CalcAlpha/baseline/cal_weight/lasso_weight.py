@@ -63,7 +63,7 @@ def select_factors(x, min_coverage=0.8):
 def fit_model(samples, alpha, min_coverage=0.8):
     """Select training factors, impute remaining missing entries, fit Lasso."""
     xs, ys = zip(*samples)
-    x, y = np.concatenate(xs), np.concatenate(ys)
+    x, y = np.concatenate(xs), np.concatenate(ys)   # TN,F
     mask = select_factors(x, min_coverage)
     model = Lasso(alpha=alpha, fit_intercept=False, max_iter=5000, tol=1e-4)
     if mask.any():
