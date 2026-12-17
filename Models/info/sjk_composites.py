@@ -93,7 +93,7 @@ def calculate_equal(source=ROOT, data_root=DATA_ROOT, block_size=256):
 
 
 def calculate_weight(source=ROOT, data_root=DATA_ROOT, window=252,
-                     min_periods=60, lag=1, block_size=256):
+                     min_periods=60, lag=0, block_size=256):
     """Compute and save the signed rolling ICIR composite in date blocks."""
     dates, ticks, signal = _load(source)
     print('Reading factor IC and calculating rolling ICIR...', flush=True)
@@ -139,7 +139,8 @@ def run_singlefactor(source=ROOT, output='outputs/sjk', data_root=DATA_ROOT):
     results = {}
     for name in ('sjk_equal', 'sjk_icir'):
         base = FactorBase(name, normalization='factor', root=data_root,
-                          end=future.index.max())
+                          start=dates.min(), end=dates.max(),
+                          history_years=dates.max().year - dates.min().year + 1)
         print(f'{name}: loading backtest fields', flush=True)
         base.load()
         print(f'{name}: preprocessing alpha', flush=True)
