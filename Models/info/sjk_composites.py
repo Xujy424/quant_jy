@@ -76,7 +76,7 @@ def _save(name, dates, ticks, values, data_root):
     return path
 
 
-def calculate_equal(source=ROOT, data_root=DATA_ROOT, block_size=16):
+def calculate_equal(source=ROOT, data_root=DATA_ROOT, block_size=256):
     """Compute and save the equal-weight composite in date blocks."""
     dates, ticks, signal = _load(source)
     values = np.full((len(dates), len(ticks)), np.nan, dtype=np.float32)
@@ -93,7 +93,7 @@ def calculate_equal(source=ROOT, data_root=DATA_ROOT, block_size=16):
 
 
 def calculate_weight(source=ROOT, data_root=DATA_ROOT, window=252,
-                     min_periods=60, lag=1, block_size=16):
+                     min_periods=60, lag=1, block_size=256):
     """Compute and save the signed rolling ICIR composite in date blocks."""
     dates, ticks, signal = _load(source)
     print('Reading factor IC and calculating rolling ICIR...', flush=True)
