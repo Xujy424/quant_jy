@@ -2,11 +2,11 @@
 from functools import partial
 
 if __package__:
-    from .linear_weight_core import model_spec, calculate_weights
-    from .linear_weight_math import fista, soft_threshold, l1_kkt
+    from .backbone import model_spec, calculate_weights
+    from .math_utils import fista, soft_threshold, l1_kkt
 else:
-    from linear_weight_core import model_spec, calculate_weights
-    from linear_weight_math import fista, soft_threshold, l1_kkt
+    from backbone import model_spec, calculate_weights
+    from math_utils import fista, soft_threshold, l1_kkt
 
 
 def fit_model(G, g, spectrum, alpha, initial, max_iter, tol, l1_ratio=.2):
@@ -29,11 +29,26 @@ def build_model(alpha=.001, alpha_grid=None, l1_ratio=.2, name='sjk_elastic_net'
     return model_spec(name, solver, alpha, alpha_grid, l1_ratio=l1_ratio)
 
 
-def calculate_weight(alpha=.001, alpha_grid=None, l1_ratio=.2,
-                     name='sjk_elastic_net', **kwargs):
-    spec = build_model(alpha, alpha_grid, l1_ratio, name)
-    return calculate_weights([spec], **kwargs)[name]
+
+def calculate_weight(
+        alpha=.001, 
+        alpha_grid=None, 
+        l1_ratio=.2,
+        name='sjk_elastic_net', 
+        l1_ratio_grid=None,
+        **kwargs
+    ):
+
+    ratios = (l1_ratio,) if l1_ratio_grid is None else l1_ratio_grid
+    specs = [
+        build_model(alpha, alpha_grid, ratio, name)
+        for ratio in ratios
+    ]
+    return calculate_weights(specs, **kwargs)[name]
 
 
 if __name__ == '__main__':
-    calculate_weight()
+    calculate_weight(
+        alpha_grid=(1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6),
+        l1_ratio_grid=(0.001, 0.01, 0.1, 0.2, 0.5, 0.9)
+    )

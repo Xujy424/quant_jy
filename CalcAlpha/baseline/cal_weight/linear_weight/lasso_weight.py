@@ -19,7 +19,7 @@ def fit_model(G, g, spectrum, alpha, initial, max_iter, tol):
     return fista(gradient, prox, residual, ev[-1], initial, max_iter, tol)
 
 
-def build_model(alpha=.0001, alpha_grid=None, name='sjk_lasso'):
+def build_model(alpha=0.0, alpha_grid=None, name='sjk_lasso'):  # 1e-07
     return model_spec(
         name, fit_model, 
         alpha, alpha_grid, 
@@ -27,7 +27,7 @@ def build_model(alpha=.0001, alpha_grid=None, name='sjk_lasso'):
     )
 
 
-def calculate_weight(alpha=.0001, alpha_grid=None, name='sjk_lasso', **kwargs):
+def calculate_weight(alpha=0.0, alpha_grid=None, name='sjk_lasso', **kwargs):
     return calculate_weights(
         [build_model(alpha, alpha_grid, name)], 
         **kwargs

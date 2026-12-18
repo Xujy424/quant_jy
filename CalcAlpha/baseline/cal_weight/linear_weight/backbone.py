@@ -20,7 +20,7 @@ else:
 
 
 
-def process_features(raw, universe, min_cov=.2,
+def process_features(raw, universe, min_cov=.1,
                      winsor=(.01, .99), raw_y=None):
     """共同截面筛选、因子覆盖率筛选、去极值及标准化。"""
     eligible = np.asarray(universe, dtype=bool).copy()
@@ -104,7 +104,7 @@ class ModelSpec:
 
 def model_spec(name, solver, alpha, alpha_grid=None, **metadata):
     grid = tuple(alpha_grid) if alpha_grid is not None else tuple(
-        alpha*k for k in (10, 3, 1, 1/3, .1))
+        alpha*k for k in (100, 10, 3, 1, 1/3, .1, .01))
     return ModelSpec(name, tuple(sorted(set(grid), reverse=True)), solver, metadata)
 
 
@@ -158,7 +158,7 @@ def cache_day(t, signal, returns, stock_valid, cache, last_fit, lag, min_cov, tr
 
 
 def calculate_weights(specs, source=None, data_root=None, train_days=504,
-                      valid_days=62, test_days=62, min_N_coverage=.2,
+                      valid_days=62, test_days=62, min_N_coverage=.1,
                       lag=1, winsor=(.01, .99),
                       refit=True, max_iter=5000, tol=1e-6):
     from CalcAlpha.baseline.data_utils import (ROOT, DATA_ROOT, load_signal,
@@ -173,7 +173,7 @@ def calculate_weights(specs, source=None, data_root=None, train_days=504,
     history = train_days + valid_days + 2*lag
     last_fit = history + ((T-1-history)//test_days)*test_days
     tri = np.tril_indices(F)
-    keys = [s.name for s in specs]
+    keys = list(dict.fromkeys(s.name for s in specs))
     values = {k:np.full((T,N),np.nan,np.float32) for k in keys}
     weights, records = {k:{} for k in keys}, {k:[] for k in keys}
     cache = {}
@@ -226,7 +226,13 @@ def calculate_weights(specs, source=None, data_root=None, train_days=504,
                 refit=refit,
                 selected=count
             ))
-            print(f'{k}: {ts}/{T}, alpha={alpha:.6g}, selected={count}, validation_ccc={scores[j]:.6f}', flush=True)
+            metadata = ', '.join(f'{k}={v}' for k, v in spec.metadata.items())
+            print(
+                f'{k}: {ts}/{T}, alpha={alpha:.6g}'
+                f'{", " + metadata if metadata else ""}, '
+                f'selected={count}, validation_ccc={scores[j]:.6f}',
+                flush=True
+            )
         
         W = np.nan_to_num(np.column_stack([p[2] for p in final]),nan=0.).astype(np.float32)
         active = (W != 0).astype(np.float32)
