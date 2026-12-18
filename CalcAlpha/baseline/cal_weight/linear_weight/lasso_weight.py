@@ -4,7 +4,7 @@ if __package__:
     from .math_utils import fista, soft_threshold, l1_kkt
 else:
     from backbone import model_spec, calculate_weights
-    from math import fista, soft_threshold, l1_kkt
+    from math_utils import fista, soft_threshold, l1_kkt
 
 
 def fit_model(G, g, spectrum, alpha, initial, max_iter, tol):

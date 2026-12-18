@@ -16,7 +16,7 @@ if not __package__:
 if __package__:
     from .math_utils import symmetric_eigen
 else:
-    from math import symmetric_eigen
+    from math_utils import symmetric_eigen
 
 
 
