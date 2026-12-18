@@ -150,11 +150,11 @@ def score_paths(cache, start, stop, paths, tri, f):
 
 def cache_day(t, signal, returns, stock_valid, cache, last_fit, lag, min_cov, tri, winsor):
     if t < last_fit - lag:
-        x, y = process_features(
+        x, y, eligible = process_features(
             signal[t], stock_valid[t], min_cov, winsor,
             raw_y=returns[t + lag]
         )
-        cache[t] = calc_stats(x, y, tri)
+        cache[t] = calc_stats(x[:, eligible], y, tri)
 
 
 def calculate_weights(specs, source=None, data_root=None, train_days=504,
@@ -232,8 +232,9 @@ def calculate_weights(specs, source=None, data_root=None, train_days=504,
         active = (W != 0).astype(np.float32)
         for t in range(ts,te):
             cache_day(t, signal, returns, stock_valid, cache, last_fit, lag, min_N_coverage, tri, winsor)
-            x, _ = process_features(signal[t], stock_valid[t], min_N_coverage, winsor)
-            # has是一个布尔掩码, 判断每只股票对于每个模型，是否至少拥有一个权重非零且因子值有效的因子。
+            x, _, _ = process_features(
+                signal[t], stock_valid[t], min_N_coverage, winsor
+            )# has是一个布尔掩码, 判断每只股票对于每个模型，是否至少拥有一个权重非零且因子值有效的因子。
             has = np.isfinite(x).T.astype(np.float32) @ active > 0
             pred = np.nan_to_num(x,nan=0.).T @ W
             for j,k in enumerate(keys):
