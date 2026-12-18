@@ -89,26 +89,25 @@ def validation_score(model, samples):
     return float(np.mean(scores)) if scores else -np.inf
 
 
-def predict_block(model, signal, ticks, start, stop, block_size=16, stock_valid=None, winsor=(0.01, 0.99)):
+def predict_block(model, signal, start, stop, block_size=21, stock_valid=None, winsor=(0.01, 0.99)):
     """Predict a test segment using fixed fitted coefficients, no test labels."""
-    values = np.full((stop-start, len(ticks)), np.nan, dtype=np.float32)
     for left in range(start, stop, block_size):
         right = min(left+block_size, stop)
         raw = signal[left:right]
         universe = stock_valid[left:right]
         x = process_features(raw, universe, winsor=winsor)
         pred = predict_samples(model, x)
-        values[left-start:right-start] = np.where(universe, pred, np.nan)
-    return values
+    return np.where(universe, pred, np.nan)
 
 
 def save_results(name, dates, ticks, values, coefficients, records, source, data_root):
     """Save stitched float32 signal, fitted factor coefficients and validation records."""
     path = save_factor(name, dates, ticks, values, data_root)
     names = np.load(Path(source)/'factor_name.npy', allow_pickle=True)
-    pd.DataFrame.from_dict(coefficients, orient='index', columns=names).rename_axis('signal_date').to_csv(
-        path.with_name(name+'_weights.csv'))
-    pd.DataFrame(records).to_csv(path.with_name(name+'_validation.csv'), index=False)
+    pd.DataFrame.from_dict(
+        coefficients, orient='index', columns=names
+    ).rename_axis('signal_date').to_csv(name+'_weights.csv')
+    pd.DataFrame(records).to_csv(name+'_validation.csv', index=False)
     return path
 
 
@@ -130,11 +129,12 @@ def calculate_weight(
     values = np.full((len(dates), len(ticks)), np.nan, dtype=np.float32)
     coefficients, records = {}, []
     history = train_days + valid_days + 2*lag
-    for start in range(history, len(dates), test_days):
-        train_start = start-history
+    for test_start in range(history, len(dates), test_days):
+        train_start = test_start-history
         train_stop = train_start+train_days
         valid_start = train_stop+lag
         valid_stop = valid_start+valid_days
+
         train = prepare_samples(
             signal, returns, 
             train_start, train_stop,
@@ -142,26 +142,41 @@ def calculate_weight(
             block_size, 
             random_state,
             lag=lag, 
-            stock_valid=stock_valid, winsor=winsor
+            stock_valid=stock_valid, 
+            winsor=winsor
         )
         model = fit_model(train, alpha, min_coverage)
         del train
-        validation = prepare_samples(signal, returns, valid_start, valid_stop,
-                                     stocks_per_day, block_size, random_state,
-                                     lag=lag, stock_valid=stock_valid, winsor=winsor)
+
+        validation = prepare_samples(
+            signal, returns, 
+            valid_start, valid_stop,
+            stocks_per_day, block_size, 
+            random_state,
+            lag=lag, 
+            stock_valid=stock_valid, 
+            winsor=winsor
+        )
         score = validation_score(model, validation)
         del validation
-        stop = min(start+test_days, len(dates))
-        values[start:stop] = predict_block(model, signal, ticks, start, stop,
-                                          block_size, stock_valid, winsor=winsor)
+        test_stop = min(test_start+test_days, len(dates))
+        values[test_start:test_stop] = predict_block(
+            model, signal, 
+            test_start, test_stop,
+            block_size, 
+            stock_valid, 
+            winsor=winsor
+        )
         weights = np.full(signal.shape[1], np.nan, dtype=np.float32)
         weights[model.factor_mask_] = model.coef_
-        coefficients[dates[start]] = weights
-        records.append(dict(signal_date=dates[start], train_start=dates[train_start],
-                            train_end=dates[train_stop-1], valid_start=dates[valid_start],
-                            valid_end=dates[valid_stop-1], test_end=dates[stop-1],
-                            alpha=alpha, validation_ic=score))
-        print(f'{name}: {stop}/{len(dates)}, selected={(model.coef_ != 0).sum()}', flush=True)
+        coefficients[dates[test_start]] = weights
+        records.append(dict(
+            train_start=dates[train_start], train_end=dates[train_stop-1], 
+            valid_start=dates[valid_start], valid_end=dates[valid_stop-1], 
+            test_start=dates[test_start], test_end=dates[test_stop-1],
+            alpha=alpha, validation_ic=score
+        ))
+        print(f'{name}: {test_start}/{len(dates)}, selected={(model.coef_ != 0).sum()}', flush=True)
     return save_results(name, dates, ticks, values, coefficients, records, source, data_root)
 
 
