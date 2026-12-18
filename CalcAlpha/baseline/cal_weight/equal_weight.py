@@ -7,7 +7,7 @@ import pandas as pd
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from Models.baseline.data_utils import ROOT, DATA_ROOT, load_signal, standardize, save_factor
+from CalcAlpha.baseline.data_utils import ROOT, DATA_ROOT, load_signal, standardize, save_factor
 
 
 def calculate_equal(source=ROOT, data_root=DATA_ROOT, block_size=256, name='sjk_equal'):

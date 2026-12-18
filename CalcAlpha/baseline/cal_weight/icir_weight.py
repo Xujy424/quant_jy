@@ -7,7 +7,7 @@ import pandas as pd
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from Models.baseline.data_utils import ROOT, DATA_ROOT, load_signal, standardize, save_factor, load_binary
+from CalcAlpha.baseline.data_utils import ROOT, DATA_ROOT, load_signal, standardize, save_factor, load_binary
 
 
 def calculate_weight(source=ROOT, data_root=DATA_ROOT, window=252,

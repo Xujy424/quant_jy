@@ -55,16 +55,17 @@ def prepare_samples(
     return samples
 
 
-def select_factors(x, min_coverage=0.8):
+def select_factors(xs, min_N_coverage=0.2,min_T_coverage=0.8):
     """Select factors using only this fit's historical eligible samples."""
-    coverage = np.isfinite(x).mean(axis=0)
-    return (coverage > 0) & (coverage >= min_coverage)
+    day_cov = np.stack([np.isfinite(x).mean(axis=0) for x in xs], axis=0)  # (T, F)
+    day_ok = day_cov >= min_N_coverage                                          # (T, F)
+    return day_ok.mean(axis=0) >= min_T_coverage  
 
-def fit_model(samples, alpha, min_coverage=0.8):
+def fit_model(samples, alpha, min_N_coverage=0.2, min_T_coverage=0.8):
     """Select training factors, impute remaining missing entries, fit Lasso."""
     xs, ys = zip(*samples)
     x, y = np.concatenate(xs), np.concatenate(ys)   # TN,F
-    mask = select_factors(x, min_coverage)
+    mask = select_factors(xs, min_N_coverage, min_T_coverage)
     model = Lasso(alpha=alpha, fit_intercept=False, max_iter=5000, tol=1e-4)
     if mask.any():
         model.fit(np.nan_to_num(x[:, mask]), y)
@@ -91,13 +92,17 @@ def validation_score(model, samples):
 
 def predict_block(model, signal, start, stop, block_size=21, stock_valid=None, winsor=(0.01, 0.99)):
     """Predict a test segment using fixed fitted coefficients, no test labels."""
+    preds = []
     for left in range(start, stop, block_size):
         right = min(left+block_size, stop)
         raw = signal[left:right]
         universe = stock_valid[left:right]
         x = process_features(raw, universe, winsor=winsor)
         pred = predict_samples(model, x)
-    return np.where(universe, pred, np.nan)
+        preds.append(np.where(universe, pred, np.nan))
+    if not preds:
+        return np.empty((0, signal.shape[1]), dtype=np.float32)
+    return np.concatenate(preds, axis=0)
 
 
 def save_results(name, dates, ticks, values, coefficients, records, source, data_root):
@@ -113,13 +118,13 @@ def save_results(name, dates, ticks, values, coefficients, records, source, data
 
 def calculate_weight(
         source=ROOT, data_root=DATA_ROOT, 
-        train_days=63, valid_days=21, test_days=21, 
+        train_days=504, valid_days=242, test_days=242, 
         alpha=0.001, 
         stocks_per_day=None, 
-        block_size=16,
+        block_size=256,
         name='sjk_lasso', 
         random_state=0,
-        min_coverage=0.8, 
+        min_N_coverage=0.2, min_T_coverage=0.8,
         lag=1, winsor=(0.01, 0.99)
     ):
     dates, ticks, signal = load_signal(source)
@@ -145,7 +150,7 @@ def calculate_weight(
             stock_valid=stock_valid, 
             winsor=winsor
         )
-        model = fit_model(train, alpha, min_coverage)
+        model = fit_model(train, alpha, min_N_coverage, min_T_coverage)
         del train
 
         validation = prepare_samples(
@@ -176,7 +181,7 @@ def calculate_weight(
             test_start=dates[test_start], test_end=dates[test_stop-1],
             alpha=alpha, validation_ic=score
         ))
-        print(f'{name}: {test_start}/{len(dates)}, selected={(model.coef_ != 0).sum()}', flush=True)
+        print(f'{name}: {test_start}/{len(dates)}, selected={(model.coef_ != 0).sum()}, validation_ic={score}', flush=True)
     return save_results(name, dates, ticks, values, coefficients, records, source, data_root)
 
 
