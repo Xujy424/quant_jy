@@ -10,7 +10,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
-    collect_samples, daily_metrics, run_tree, model_candidates
+    collect_samples, label_stats, daily_metrics, run_tree, model_candidates
 )
 
 
@@ -39,13 +39,15 @@ def build_dataset(samples, cfg, reference=None):
                                max_bin=cfg['max_bin'], nthread=cfg['nthread'])
 
 
+def feval(pred, _, stats, metric):
+    return metric, float(daily_metrics(pred, stats)[metric])
+
+
 def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping_rounds):
     train = collect_samples(cache, range(a, b))
     valid = collect_samples(cache, range(c, d))
-    evaluate = daily_metrics(valid[2], valid[1])
-
-    def feval(pred, _):
-        return valid_metric, float(evaluate(pred)[valid_metric])
+    stats = label_stats(valid[2], valid[1])
+    evaluate = partial(feval, stats=stats, metric=valid_metric)
 
     signature, train_set, valid_set, best = None, None, None, None
     for candidate in candidates:
@@ -69,14 +71,14 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
         else:
             model = xgb.train(
                 cfg, train_set, num_boost_round=rounds, evals=[(valid_set, 'valid')],
-                custom_metric=feval, verbose_eval=False,
+                custom_metric=evaluate, verbose_eval=False,
                 callbacks=[xgb.callback.EarlyStopping(
                     rounds=early_stopping_rounds, metric_name=valid_metric,
                     data_name='valid', maximize=True, save_best=True)]
             )
             rounds = model.best_iteration + 1
 
-        metrics = evaluate(model.predict(valid_set))
+        metrics = daily_metrics(model.predict(valid_set), stats)
         score = metrics[valid_metric]
         if np.isfinite(score) and (best is None or score > best[0]):
             best = score, candidate, cfg, rounds, metrics, model

@@ -10,7 +10,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
-    collect_samples, daily_metrics, run_tree, model_candidates
+    collect_samples, label_stats, daily_metrics, run_tree, model_candidates
 )
 
 
@@ -25,7 +25,7 @@ def build_pool(samples, quantize_params=None, thread_count=4):
 def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping_rounds):
     train = collect_samples(cache, range(a, b))
     valid = collect_samples(cache, range(c, d))
-    evaluate = daily_metrics(valid[2], valid[1])
+    stats = label_stats(valid[2], valid[1])
     valid_pool = build_pool(valid, thread_count=candidates[0]["thread_count"])
 
     signature, train_pool, best = None, None, None
@@ -47,7 +47,7 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
         model = CatBoostRegressor(**cfg)
         model.fit(train_pool, use_best_model=False)
         if early_stopping_rounds is None:
-            metrics = evaluate(model.predict(valid_pool, thread_count=cfg["thread_count"]))
+            metrics = daily_metrics(model.predict(valid_pool, thread_count=cfg["thread_count"]), stats)
             rounds = model.tree_count_
         else:
             # CatBoost 的逐日自定义评价不按数据块独立可加。
@@ -56,7 +56,7 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
             best_score = -np.inf
             metrics = None
             for i, pred in enumerate(model.staged_predict(valid_pool, eval_period=1, thread_count=cfg["thread_count"]), 1):
-                m = evaluate(pred)
+                m = daily_metrics(pred, stats)
                 if m[valid_metric] > best_score:
                     best_score, best_round, metrics = m[valid_metric], i, m
                 if i-best_round >= early_stopping_rounds:
@@ -82,8 +82,8 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
 
     # CatBoost 默认回归重要性是 PredictionValuesChange，不是累计 Gain。
     importance = model.get_feature_importance(type='PredictionValuesChange')
-    return (lambda x: model.predict(x, thread_count=cfg["thread_count"]),
-            importance, chosen, rounds, metrics)
+    predict = partial(model.predict, thread_count=cfg["thread_count"])
+    return predict, importance, chosen, rounds, metrics
 
 
 def calculate_weight(source=None, data_root=None,

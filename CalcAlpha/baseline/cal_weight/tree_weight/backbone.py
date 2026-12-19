@@ -1,6 +1,10 @@
 """树模型通用样本组织及逐日评价，不依赖具体树库。"""
 import numpy as np
 
+from CalcAlpha.baseline.cal_weight.backbone import (
+    process_features, load_data, rolling_cache, window_record, save_output
+)
+
 
 def encode_day(x, y):
     """F×n -> n×F；保留原生 NaN，连续 float32 减少内存与复制。"""
@@ -8,58 +12,60 @@ def encode_day(x, y):
 
 
 def collect_samples(cache, days):
-    """返回分块样本、标签、每日样本数和均值为 1 的每日等权样本权重。"""
-    blocks = [cache[t] for t in days if cache[t] is not None]
-    if not blocks:
-        raise ValueError('训练/验证窗口没有有效截面')
-    xs, ys = zip(*blocks)
+    """组织截面样本及每日等权权重。"""
+    xs, ys = zip(*(cache[t] for t in days if cache[t] is not None))
     counts = np.array([len(y) for y in ys], dtype=np.int64)
     y = np.concatenate(ys)
-    weight = np.repeat((counts.sum()/(len(counts)*counts)).astype(np.float32), counts)
+    weight = np.repeat(
+        (counts.mean() / counts).astype(np.float32), counts
+    )
     return list(xs), y, counts, weight
 
 
-def daily_metrics(counts, y):
-    """固定标签统计量预计算；每次评价只做分段归约，无逐日 Python 循环。"""
+def label_stats(counts, y):
+    """预计算每日标签统计量。"""
     starts = np.r_[0, np.cumsum(counts)[:-1]]
     y = np.asarray(y, dtype=np.float64)
-    mean_y = np.add.reduceat(y, starts)/counts
-    var_y = np.maximum(np.add.reduceat(y*y, starts)/counts - mean_y**2, 0.)
-
-    def evaluate(pred):
-        p = np.asarray(pred, dtype=np.float64)
-        mean_p = np.add.reduceat(p, starts)/counts
-        var_p = np.maximum(np.add.reduceat(p*p, starts)/counts - mean_p**2, 0.)
-        cov = np.add.reduceat(p*y, starts)/counts - mean_p*mean_y
-        std = np.sqrt(var_p)
-        den_ic = std*np.sqrt(var_y)
-        den_ccc = var_p+var_y+(mean_p-mean_y)**2
-        ic = np.divide(cov, den_ic, out=np.zeros_like(cov), where=den_ic > 1e-12)
-        ccc = np.divide(2*cov, den_ccc, out=np.zeros_like(cov), where=den_ccc > 1e-12)
-        return dict(ccc=np.clip(ccc, -1., 1.).mean(),
-                    ic=np.clip(ic, -1., 1.).mean(), pred_std=std.mean())
-    return evaluate
+    mean = np.add.reduceat(y, starts) / counts
+    var = np.maximum(
+        np.add.reduceat(y*y, starts) / counts - mean**2, 0.
+    )
+    return starts, counts, y, mean, var, np.sqrt(var)
 
 
-def make_feval(counts, y, metric):
-    """LightGBM 评价适配；metric 放首位，供 first_metric_only 早停。"""
-    evaluate = daily_metrics(counts, y)
-    order = (metric, 'ic' if metric == 'ccc' else 'ccc', 'pred_std')
+def daily_metrics(pred, stats):
+    """计算每日等权 CCC、IC 和预测值标准差。"""
+    starts, counts, y, my, vy, sy = stats
+    p = np.asarray(pred, dtype=np.float64)
 
-    def feval(pred, _):
-        scores = evaluate(pred)
-        return [(k, float(scores[k]), True) for k in order]
-    return feval
+    mp = np.add.reduceat(p, starts) / counts
+    vp = np.maximum(
+        np.add.reduceat(p*p, starts) / counts - mp**2, 0.
+    )
+
+    sp = np.sqrt(vp)
+    cov = np.add.reduceat(p*y, starts) / counts - mp*my
+
+    den_ic = sp*sy
+    den_ccc = vp+vy+(mp-my)**2
+
+    ic = np.divide(cov, den_ic, out=np.zeros_like(cov),
+                   where=den_ic > 1e-12)
+
+    ccc = np.divide(2*cov, den_ccc, out=np.zeros_like(cov),
+                    where=den_ccc > 1e-12)
+
+    return dict(
+        ccc=np.clip(ccc, -1., 1.).mean(),
+        ic=np.clip(ic, -1., 1.).mean(),
+        pred_std=sp.mean()
+    )
+
 
 
 def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
              lag, min_cov, winsor, name, valid_metric, refit, output_dir):
     """树模型共用滚动流程；fit_model 返回预测函数、重要性、参数、轮数和验证指标。"""
-    from CalcAlpha.baseline.cal_weight.backbone import (
-        process_features, load_data, rolling_cache, window_record, save_output
-    )
-    if valid_metric not in ('ccc', 'ic'):
-        raise ValueError("valid_metric 必须为 'ccc' 或 'ic'")
     dates, ticks, signal, returns, stock_valid, names, data_root = load_data(source, data_root)
     T, _, N = signal.shape
     values = np.full((T, N), np.nan, np.float32)
@@ -90,7 +96,11 @@ def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
                        importance, records, 'importance', output_dir)
 
 
-def model_candidates(base, params, param_grid, default_grid):
+def model_candidates(
+        base, 
+        params, param_grid, 
+        default_grid
+    ):
     """保留显式候选字典的参数搜索方式。"""
     base = dict(base, **(params or {}))
     candidates = [dict(base, **p) for p in (
@@ -99,3 +109,11 @@ def model_candidates(base, params, param_grid, default_grid):
     if not candidates:
         raise ValueError('param_grid 不能为空')
     return candidates
+
+
+# 多参数联合网格搜索
+# param_grid = [
+#     dict(num_leaves=k, min_child_samples=n)
+#     for k in (7, 15, 31)
+#     for n in (100, 500, 1000)
+# ]
