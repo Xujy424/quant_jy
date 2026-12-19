@@ -158,7 +158,7 @@ def cache_day(t, signal, returns, stock_valid, cache, last_fit, lag, min_cov, tr
 
 
 def calculate_weights(specs, source=None, data_root=None, train_days=504,
-                      valid_days=62, test_days=62, min_N_coverage=.1,
+                      valid_days=42, test_days=21, min_N_coverage=.1,
                       lag=1, winsor=(.01, .99),
                       refit=True, max_iter=5000, tol=1e-6):
     from CalcAlpha.baseline.data_utils import (ROOT, DATA_ROOT, load_signal,
