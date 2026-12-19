@@ -85,14 +85,11 @@ def fit_model(cache, a, b, c, d, candidates, refit,
                 num_boost_round=rounds,
                 keep_training_booster=True
             )
-
             model.add_valid(valid_set, 'valid')
-
             metrics = {
                 r[1]: r[2]
                 for r in model.eval_valid(feval=evaluate)
             }
-
             model.free_dataset()
 
         else:
@@ -113,7 +110,6 @@ def fit_model(cache, a, b, c, d, candidates, refit,
                     lgb.log_evaluation(0)
                 ]
             )
-
             metrics = dict(model.best_score['valid'])
 
         score = metrics[valid_metric]
@@ -140,7 +136,6 @@ def fit_model(cache, a, b, c, d, candidates, refit,
         merged = collect_samples(
             cache, chain(range(a, b), range(c, d))
         )
-
         model = lgb.train(
             cfg,
             build_dataset(merged, cfg),
@@ -161,7 +156,7 @@ def calculate_weight(
         refit=True,
         name='sjk_lightgbm',
         valid_metric='ccc',
-        early_stopping_rounds=None,
+        early_stopping_rounds=10,
         output_dir='.'
     ):
 
