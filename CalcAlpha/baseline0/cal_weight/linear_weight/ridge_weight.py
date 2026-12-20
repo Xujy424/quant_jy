@@ -1,14 +1,15 @@
 """Ridge：每日等权 MSE + L2 正则。"""
 if __package__:
     from .backbone import model_spec, calculate_weights
+    from .math_utils import solve
 else:
     from backbone import model_spec, calculate_weights
+    from math_utils import solve
 
 
 def fit_model(G, g, spectrum, alpha, initial, max_iter, tol):
     """min 0.5*w'Gw - g'w + alpha*||w||_2²/2；复用公共特征分解。"""
-    ev, V = spectrum
-    return V @ ((V.T @ g)/(ev+alpha)), True
+    return solve(G, g, spectrum, 0., alpha, initial, max_iter, tol)
 
 
 def build_model(alpha=1e-5, alpha_grid=None, name='sjk_ridge'):

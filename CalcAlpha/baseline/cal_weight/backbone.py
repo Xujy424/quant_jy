@@ -1,6 +1,9 @@
 """线性/树模型共用流程：数据、截面、滚动窗口、缓存及输出。"""
 from pathlib import Path
 from itertools import chain
+from functools import partial
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import numpy as np
 import pandas as pd
 
@@ -10,32 +13,56 @@ from CalcAlpha.baseline.data_utils import (
 from CalcAlpha.baseline.data_utils import save_factor
 
 
+def row_quantiles(z, counts, winsor):
+    """批量线性插值分位数，保留 NaN 筛选及原去极值口径。"""
+    q = np.asarray(winsor, dtype=np.float64)
+    if q.shape != (2,) or not np.all((q >= 0) & (q <= 1)):
+        return np.nanquantile(z, winsor, axis=1, keepdims=True)
+    ordered = np.sort(z, axis=1)
+    pos = (counts[:, None] - 1) * q
+    lo = np.floor(pos).astype(np.intp)
+    hi = np.minimum(lo + 1, counts[:, None] - 1)
+    a = np.take_along_axis(ordered, lo, axis=1)
+    b = np.take_along_axis(ordered, hi, axis=1)
+    frac = pos - lo
+    diff = b - a
+    return np.where(frac < .5, a + diff * frac,
+                    b - diff * (1 - frac)).T[:, :, None]
+
+
 def process_features(raw, universe, min_cov=.1,
-                     winsor=(.01, .99), raw_y=None):
+                     winsor=(.01, .99), raw_y=None, compact=False):
     """共同截面筛选、因子覆盖率筛选、去极值及标准化。"""
     eligible = np.asarray(universe, dtype=bool).copy()
     if raw_y is not None:
         eligible &= (np.isfinite(raw_y) & np.isfinite(raw).any(axis=0))
     n = eligible.sum()
-    x = np.full(raw.shape, np.nan, dtype=np.float32)
+    x = np.full((raw.shape[0], n) if compact else raw.shape,
+                np.nan, dtype=np.float32, order='F' if compact else 'C')
     if n < 2:
         return x, None, eligible
 
     # 因子筛选：只决定哪些因子参与 X
-    z = np.array(raw[:, eligible], dtype=np.float32)
-    z[~np.isfinite(z)] = np.nan
-    count = np.isfinite(z).sum(axis=1)
+    z = np.asarray(raw[:, eligible], dtype=np.float32)
+    finite = np.isfinite(z)
+    count = finite.sum(axis=1)
+    z[~finite] = np.nan
+    del finite
     ids = np.flatnonzero((count >= 2) & (count >= min_cov * n))
 
     # X：沿股票截面去极值、标准化
     if len(ids):
         z = z[ids]
-        lower, upper = np.nanquantile(z, winsor, axis=1, keepdims=True)
+        lower, upper = (row_quantiles(z, count[ids], winsor) if compact else
+                        np.nanquantile(z, winsor, axis=1, keepdims=True))
         np.clip(z, lower, upper, out=z)
         z -= np.nanmean(z, axis=1, keepdims=True)
         sd = np.nanstd(z, axis=1, keepdims=True)
         good = np.isfinite(sd[:, 0]) & (sd[:, 0] > 0)
-        x[np.ix_(ids[good], eligible)] = z[good] / sd[good]
+        if compact:
+            x[ids[good]] = z[good] / sd[good]
+        else:
+            x[np.ix_(ids[good], eligible)] = z[good] / sd[good]
 
     # Y：沿相同股票截面去极值、标准化
     y = None
@@ -81,23 +108,36 @@ def rolling_windows(T, train_days, valid_days, test_days, lag):
         yield a, b, c, d, ts, min(T, ts+test_days)
 
 
+def prepare_day(t, signal, returns, stock_valid, encode, lag, min_cov, winsor, compact):
+    x, y, eligible = process_features(
+        signal[t], stock_valid[t], min_cov, winsor,
+        raw_y=returns[t+lag], compact=compact
+    )
+    return t, None if y is None else encode(x if compact else x[:, eligible], y)
+
+
 def rolling_cache(signal, returns, stock_valid, encode,
-                  train_days, valid_days, test_days, lag, min_cov, winsor):
-    """仅处理当前窗口所需的历史标签；encode 决定缓存数据的表示。"""
+                  train_days, valid_days, test_days, lag, min_cov, winsor,
+                  compact=False, prepare_workers=1):
+    """滚动复用历史缓存，只并行计算新增截面。"""
+    if prepare_workers < 1:
+        raise ValueError('prepare_workers 必须为正整数')
+    prepare = partial(prepare_day, signal=signal, returns=returns,
+                      stock_valid=stock_valid, encode=encode, lag=lag,
+                      min_cov=min_cov, winsor=winsor, compact=compact)
     cache = {}
-    for a, b, c, d, ts, te in rolling_windows(
-        len(signal), train_days, valid_days, test_days, lag):
-        for t in list(cache):
-            if t < a:
-                del cache[t]
-        for t in chain(range(a, b), range(c, d)):
-            if t not in cache:
-                x, y, eligible = process_features(
-                    signal[t], stock_valid[t], min_cov, winsor,
-                    raw_y=returns[t+lag]
-                )
-                cache[t] = None if y is None else encode(x[:, eligible], y)
-        yield a, b, c, d, ts, te, cache
+    executor = (ThreadPoolExecutor(max_workers=prepare_workers)
+                if prepare_workers > 1 else nullcontext(None))
+    with executor as pool:
+        for a, b, c, d, ts, te in rolling_windows(
+            len(signal), train_days, valid_days, test_days, lag
+        ):
+            for t in list(cache):
+                if t < a:
+                    del cache[t]
+            days = [t for t in chain(range(a, b), range(c, d)) if t not in cache]
+            cache.update(pool.map(prepare, days) if pool else map(prepare, days))
+            yield a, b, c, d, ts, te, cache
 
 
 def window_record(dates, a, b, c, d, ts, te):

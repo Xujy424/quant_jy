@@ -3,6 +3,7 @@ from pathlib import Path
 from itertools import chain
 from functools import partial
 import sys
+from time import perf_counter
 import numpy as np
 from catboost import CatBoostRegressor, Pool
 
@@ -33,6 +34,7 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
                      'per_float_feature_quantization', 'ignored_features',
                      'random_seed', 'task_type', 'used_ram_limit')
     for candidate in candidates:
+        mark = perf_counter()
         cfg = dict(candidate)
         rounds = int(cfg['iterations'])
         if rounds < 1:
@@ -43,6 +45,8 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
         if current != signature:
             train_pool = build_pool(train, qparams, cfg["thread_count"])
             signature = current
+            print(f'  binning={perf_counter()-mark:.2f}s', flush=True)
+        mark = perf_counter()
 
         model = CatBoostRegressor(**cfg)
         model.fit(train_pool, use_best_model=False)
@@ -67,6 +71,8 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
             model.shrink(rounds)
 
         score = metrics[valid_metric]
+        print(f'  {candidate}: train+valid={perf_counter()-mark:.2f}s, '
+              f'{valid_metric}={score:.6f}', flush=True)
         if np.isfinite(score) and (best is None or score > best[0]):
             best = score, candidate, cfg, qparams, rounds, metrics, model
 
@@ -75,10 +81,14 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
     _, chosen, cfg, qparams, rounds, metrics, model = best
     del train_pool, valid_pool, train, valid, best
     if refit:
+        print('  refitting...', flush=True)
+        mark = perf_counter()
         cfg = dict(cfg, iterations=rounds)
         merged = collect_samples(cache, chain(range(a, b), range(c, d)))
         model = CatBoostRegressor(**cfg)
         model.fit(build_pool(merged, qparams, cfg["thread_count"]), use_best_model=False)
+
+        print(f'  refit={perf_counter()-mark:.2f}s', flush=True)
 
     # CatBoost 默认回归重要性是 PredictionValuesChange，不是累计 Gain。
     importance = model.get_feature_importance(type='PredictionValuesChange')
@@ -90,19 +100,19 @@ def calculate_weight(source=None, data_root=None,
                      train_days=504, valid_days=42, test_days=21,
                      lag=1, min_N_coverage=.1, winsor=(.01, .99),
                      params=None, param_grid=None, refit=True, name='sjk_catboost',
-                     valid_metric='ccc', early_stopping_rounds=None, output_dir='.'):
+                     valid_metric='ccc', early_stopping_rounds=None, output_dir='.', prepare_workers=4):
     if early_stopping_rounds is not None and early_stopping_rounds < 1:
         raise ValueError('early_stopping_rounds 必须为正整数或 None')
     base = dict(loss_function='RMSE', iterations=200, learning_rate=.05,
                 depth=6, l2_leaf_reg=3., border_count=128, nan_mode='Min',
-                thread_count=4, random_seed=0, verbose=False,
+                thread_count=16, random_seed=0, verbose=False,
                 boosting_type='Plain', bootstrap_type='No', allow_writing_files=False)
     candidates = model_candidates(base, params, param_grid,
                                   [dict(depth=k) for k in (4, 6, 8)])
     fit = partial(fit_model, candidates=candidates, refit=refit,
                   valid_metric=valid_metric, early_stopping_rounds=early_stopping_rounds)
     return run_tree(fit, source, data_root, train_days, valid_days, test_days, lag,
-                    min_N_coverage, winsor, name, valid_metric, refit, output_dir)
+                    min_N_coverage, winsor, name, valid_metric, refit, output_dir, prepare_workers)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,5 @@
 """树模型通用样本组织及逐日评价，不依赖具体树库。"""
+from time import perf_counter
 import numpy as np
 
 from CalcAlpha.baseline.cal_weight.backbone import (
@@ -64,25 +65,38 @@ def daily_metrics(pred, stats):
 
 
 def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
-             lag, min_cov, winsor, name, valid_metric, refit, output_dir):
+             lag, min_cov, winsor, name, valid_metric, refit, output_dir, prepare_workers=4):
     """树模型共用滚动流程；fit_model 返回预测函数、重要性、参数、轮数和验证指标。"""
+    mark = perf_counter()
+    print(f'{name}: loading data...', flush=True)
     dates, ticks, signal, returns, stock_valid, names, data_root = load_data(source, data_root)
+    print(f'{name}: load={perf_counter()-mark:.2f}s, preparing first window...', flush=True)
     T, _, N = signal.shape
     values = np.full((T, N), np.nan, np.float32)
     importance, records = {}, []
 
+    mark = perf_counter()
     for a, b, c, d, ts, te, cache in rolling_cache(
         signal, returns, stock_valid, encode_day,
-        train_days, valid_days, test_days, lag, min_cov, winsor
+        train_days, valid_days, test_days, lag, min_cov, winsor,
+        compact=True, prepare_workers=prepare_workers
     ):
+        print(f'{name}: {ts}/{T}, prepare={perf_counter()-mark:.2f}s', flush=True)
+        mark = perf_counter()
         predict, gain, chosen, rounds, metrics = fit_model(cache, a, b, c, d)
+        fit_seconds = perf_counter()-mark
+        mark = perf_counter()
         importance[dates[ts]] = gain
         used = np.isfinite(gain) & (gain > 0)
         for t in range(ts, te):
-            x, _, _ = process_features(signal[t], stock_valid[t], min_cov, winsor)
+            x, _, eligible = process_features(
+                signal[t], stock_valid[t], min_cov, winsor, compact=True
+            )
             has = np.isfinite(x[used]).any(axis=0)
             if has.any():
-                values[t, has] = predict(np.ascontiguousarray(x[:, has].T, dtype=np.float32))
+                values[t, np.flatnonzero(eligible)[has]] = predict(
+                    np.ascontiguousarray(x[:, has].T, dtype=np.float32)
+                )
         records.append(dict(
             window_record(dates, a, b, c, d, ts, te), **chosen, refit=refit,
             best_iteration=rounds, selected=np.count_nonzero(used),
@@ -91,7 +105,9 @@ def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
         ))
         print(f'{name}: {ts}/{T}, trees={rounds}, selected={np.count_nonzero(used)}, '
               f'validation_ccc={metrics["ccc"]:.6f}, validation_ic={metrics["ic"]:.6f}, '
-              f'pred_std={metrics["pred_std"]:.6f}', flush=True)
+              f'pred_std={metrics["pred_std"]:.6f}, fit={fit_seconds:.2f}s, '
+              f'predict={perf_counter()-mark:.2f}s', flush=True)
+        mark = perf_counter()
     return save_output(name, dates, ticks, values, data_root, names,
                        importance, records, 'importance', output_dir)
 

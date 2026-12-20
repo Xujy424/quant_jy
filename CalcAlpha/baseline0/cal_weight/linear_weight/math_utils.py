@@ -40,3 +40,35 @@ def fista(gradient, prox, residual, L, initial, max_iter, tol):
             z, momentum = new+(momentum-1)/m*(new-w), m
         w = new
     return w, False
+
+
+def ols_solve(g, spectrum):
+    """Hermitian 截断伪逆；alpha=0 的共同最小范数解。"""
+    ev, V = spectrum
+    cutoff = np.finfo(ev.dtype).eps * len(ev) * max(ev[-1], 0.)
+    coef = np.divide(V.T @ g, ev, out=np.zeros_like(g), where=ev > cutoff)
+    return V @ coef
+
+
+def solve(G, g, spectrum, l1, l2, initial, max_iter, tol):
+    """统一求解 0.5*w'Gw - g'w + l1*||w||_1 + l2*||w||_2²/2。"""
+    # 无 L1 惩罚时使用闭式解，避免迭代。
+    if l1 == 0:
+        if l2 == 0:
+            return ols_solve(g, spectrum), True
+        ev, V = spectrum
+        return V @ ((V.T @ g)/(ev+l2)), True
+
+    # 有 L1 惩罚时使用原 FISTA 求解路径。
+    ev, _ = spectrum
+
+    def gradient(w):
+        return G @ w - g + l2*w
+
+    def prox(z, step):
+        return soft_threshold(z, step*l1)
+
+    def residual(w, grad):
+        return l1_kkt(w, grad, l1)
+
+    return fista(gradient, prox, residual, ev[-1]+l2, initial, max_iter, tol)

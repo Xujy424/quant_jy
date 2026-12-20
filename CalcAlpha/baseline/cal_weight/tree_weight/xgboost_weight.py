@@ -3,6 +3,7 @@ from pathlib import Path
 from itertools import chain
 from functools import partial
 import sys
+from time import perf_counter
 import numpy as np
 import xgboost as xgb
 
@@ -51,6 +52,7 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
 
     signature, train_set, valid_set, best = None, None, None, None
     for candidate in candidates:
+        mark = perf_counter()
         cfg = dict(candidate)
         rounds = int(cfg.pop('n_estimators'))
         cfg.setdefault('nthread', cfg.pop('n_jobs', 4))
@@ -65,6 +67,8 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
             train_set = build_dataset(train, cfg)
             valid_set = build_dataset(valid, cfg, reference=train_set)
             signature = current
+            print(f'  binning={perf_counter()-mark:.2f}s', flush=True)
+        mark = perf_counter()
 
         if early_stopping_rounds is None:
             model = xgb.train(cfg, train_set, num_boost_round=rounds)
@@ -80,6 +84,8 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
 
         metrics = daily_metrics(model.predict(valid_set), stats)
         score = metrics[valid_metric]
+        print(f'  {candidate}: train+valid={perf_counter()-mark:.2f}s, '
+              f'{valid_metric}={score:.6f}', flush=True)
         if np.isfinite(score) and (best is None or score > best[0]):
             best = score, candidate, cfg, rounds, metrics, model
 
@@ -88,8 +94,12 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
     _, chosen, cfg, rounds, metrics, model = best
     del train_set, valid_set, train, valid, best
     if refit:
+        print('  refitting...', flush=True)
+        mark = perf_counter()
         merged = collect_samples(cache, chain(range(a, b), range(c, d)))
         model = xgb.train(cfg, build_dataset(merged, cfg), num_boost_round=rounds)
+
+        print(f'  refit={perf_counter()-mark:.2f}s', flush=True)
 
     # total_gain 与 LightGBM 的累计分裂 gain 口径最接近，但数值不直接可比。
     gain = np.zeros(model.num_features(), dtype=np.float64)
@@ -103,19 +113,19 @@ def calculate_weight(source=None, data_root=None,
                      train_days=504, valid_days=42, test_days=21,
                      lag=1, min_N_coverage=.1, winsor=(.01, .99),
                      params=None, param_grid=None, refit=True, name='sjk_xgboost',
-                     valid_metric='ccc', early_stopping_rounds=None, output_dir='.'):
+                     valid_metric='ccc', early_stopping_rounds=None, output_dir='.', prepare_workers=4):
     if early_stopping_rounds is not None and early_stopping_rounds < 1:
         raise ValueError('early_stopping_rounds 必须为正整数或 None')
     base = dict(objective='reg:squarederror', tree_method='hist', n_estimators=200,
                 learning_rate=.05, max_depth=4, min_child_weight=100,
-                reg_lambda=1., max_bin=256, n_jobs=4, random_state=0,
+                reg_lambda=1., max_bin=256, n_jobs=16, random_state=0,
                 verbosity=0)
     candidates = model_candidates(base, params, param_grid,
                                   [dict(max_depth=k) for k in (3, 4, 6)])
     fit = partial(fit_model, candidates=candidates, refit=refit,
                   valid_metric=valid_metric, early_stopping_rounds=early_stopping_rounds)
     return run_tree(fit, source, data_root, train_days, valid_days, test_days, lag,
-                    min_N_coverage, winsor, name, valid_metric, refit, output_dir)
+                    min_N_coverage, winsor, name, valid_metric, refit, output_dir, prepare_workers)
 
 
 if __name__ == '__main__':
