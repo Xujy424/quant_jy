@@ -1,0 +1,126 @@
+Using pip 24.3.1 from /home/xujiayi/.local/lib/python3.11/site-packages/pip (python 3.11)
+Collecting lightgbm
+  Downloading lightgbm-4.7.0.tar.gz (1.8 MB)
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.8/1.8 MB 953.9 kB/s eta 0:00:00
+  Installing build dependencies: started
+  Running command pip subprocess to install build dependencies
+  Using pip 24.3.1 from /home/xujiayi/.local/lib/python3.11/site-packages/pip (python 3.11)
+  Collecting scikit-build-core>=0.11.0
+    Obtaining dependency information for scikit-build-core>=0.11.0 from https://files.pythonhosted.org/packages/08/1e/0ac5e3c44ef24524b8baa4935230f1d6b30e664b33ec9bab101fe96539bb/scikit_build_core-1.2.1-py3-none-any.whl.metadata
+    Using cached scikit_build_core-1.2.1-py3-none-any.whl.metadata (19 kB)
+  Collecting packaging>=23.2 (from scikit-build-core>=0.11.0)
+    Obtaining dependency information for packaging>=23.2 from https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl.metadata
+    Using cached packaging-26.4-py3-none-any.whl.metadata (3.5 kB)
+  Collecting pathspec>=0.12.0 (from scikit-build-core>=0.11.0)
+    Obtaining dependency information for pathspec>=0.12.0 from https://files.pythonhosted.org/packages/f1/d9/7fb5aa316bc299258e68c73ba3bddbc499654a07f151cba08f6153988714/pathspec-1.1.1-py3-none-any.whl.metadata
+    Using cached pathspec-1.1.1-py3-none-any.whl.metadata (14 kB)
+  Using cached scikit_build_core-1.2.1-py3-none-any.whl (300 kB)
+  Using cached packaging-26.4-py3-none-any.whl (140 kB)
+  Using cached pathspec-1.1.1-py3-none-any.whl (57 kB)
+  Installing collected packages: pathspec, packaging, scikit-build-core
+    Creating /tmp/pip-build-env-vs99ubsa/overlay/bin
+    changing mode of /tmp/pip-build-env-vs99ubsa/overlay/bin/scikit-build to 775
+    changing mode of /tmp/pip-build-env-vs99ubsa/overlay/bin/scikit-build-core to 775
+  Successfully installed packaging-26.4 pathspec-1.1.1 scikit-build-core-1.2.1
+  Installing build dependencies: finished with status 'done'
+  Getting requirements to build wheel: started
+  Running command Getting requirements to build wheel
+  Getting requirements to build wheel: finished with status 'done'
+  Installing backend dependencies: started
+  Running command pip subprocess to install backend dependencies
+  Using pip 24.3.1 from /home/xujiayi/.local/lib/python3.11/site-packages/pip (python 3.11)
+  Collecting cmake>=3.28
+    Obtaining dependency information for cmake>=3.28 from https://files.pythonhosted.org/packages/5c/ca/22ec0453672516eea31f2fc245505b7aef435e5b4b9d76a08b846fafc0c9/cmake-4.5.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata
+    Using cached cmake-4.5.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (7.0 kB)
+  Collecting ninja>=1.11
+    Obtaining dependency information for ninja>=1.11 from https://files.pythonhosted.org/packages/6e/53/ebfed7b689c338dd8ebeec9c0730c8d56821292f14e2536e5f3ef1a05744/ninja-1.13.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata
+    Using cached ninja-1.13.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (5.4 kB)
+  Using cached cmake-4.5.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (31.2 MB)
+  Using cached ninja-1.13.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (183 kB)
+  Installing collected packages: ninja, cmake
+    changing mode of /tmp/pip-build-env-vs99ubsa/normal/bin/ccmake to 775
+    changing mode of /tmp/pip-build-env-vs99ubsa/normal/bin/cmake to 775
+    changing mode of /tmp/pip-build-env-vs99ubsa/normal/bin/cpack to 775
+    changing mode of /tmp/pip-build-env-vs99ubsa/normal/bin/ctest to 775
+  Successfully installed cmake-4.5.1 ninja-1.13.2
+  Installing backend dependencies: finished with status 'done'
+  Preparing metadata (pyproject.toml): started
+  Running command Preparing metadata (pyproject.toml)
+  2026-12-20 22:03:45,119 - scikit_build_core - INFO - RUN: /tmp/pip-build-env-vs99ubsa/normal/lib64/python3.11/site-packages/cmake/data/bin/cmake -E capabilities
+  2026-12-20 22:03:45,129 - scikit_build_core - INFO - CMake version: 4.5.1
+  *** scikit-build-core 1.2.1 using CMake 4.5.1 (metadata_wheel)
+  2026-12-20 22:03:45,129 - scikit_build_core - INFO - Implementation: cpython linux on x86_64
+  2026-12-20 22:03:45,132 - scikit_build_core - INFO - Build directory: /tmp/tmpny6z6iaj/build
+  Preparing metadata (pyproject.toml): finished with status 'done'
+Building wheels for collected packages: lightgbm
+  Building wheel for lightgbm (pyproject.toml): started
+  Running command Building wheel for lightgbm (pyproject.toml)
+  2026-12-20 22:03:45,490 - scikit_build_core - INFO - RUN: /tmp/pip-build-env-vs99ubsa/normal/lib64/python3.11/site-packages/cmake/data/bin/cmake -E capabilities
+  2026-12-20 22:03:45,503 - scikit_build_core - INFO - CMake version: 4.5.1
+  *** scikit-build-core 1.2.1 using CMake 4.5.1 (wheel)
+  2026-12-20 22:03:45,504 - scikit_build_core - INFO - Implementation: cpython linux on x86_64
+  2026-12-20 22:03:45,511 - scikit_build_core - INFO - Build directory: /tmp/tmpls9ug6xy/build
+  *** Configuring CMake...
+  2026-12-20 22:03:45,531 - scikit_build_core - INFO - RUN: ninja --version
+  2026-12-20 22:03:45,537 - scikit_build_core - INFO - Ninja version: 1.13.2
+  2026-12-20 22:03:45,538 - scikit_build_core - INFO - RUN: /tmp/pip-build-env-vs99ubsa/normal/lib64/python3.11/site-packages/cmake/data/bin/cmake -S. -B/tmp/tmpls9ug6xy/build -DCMAKE_BUILD_TYPE:STRING=Release -C/tmp/tmpls9ug6xy/build/CMakeInit.txt -DCMAKE_INSTALL_PREFIX=/tmp/tmpls9ug6xy/wheel/platlib -DCMAKE_MAKE_PROGRAM=ninja -D__BUILD_FOR_PYTHON=ON -DUSE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 -DNCCL_ROOT_DIR=/home/xujiayi/.local/opt/nccl-cu13/nvidia/nccl -DNCCL_INCLUDE_DIR=/home/xujiayi/.local/opt/nccl-cu13/nvidia/nccl/include -DNCCL_LIB_DIR=/home/xujiayi/.local/opt/nccl-cu13/nvidia/nccl/lib -DNCCL_LIBRARY=/home/xujiayi/.local/opt/nccl-cu13/nvidia/nccl/lib/libnccl.so
+  loading initial cache file /tmp/tmpls9ug6xy/build/CMakeInit.txt
+  -- The C compiler identification is GNU 8.5.0
+  -- The CXX compiler identification is GNU 8.5.0
+  -- Detecting C compiler ABI info
+  -- Detecting C compiler ABI info - done
+  -- Check for working C compiler: /usr/bin/gcc - skipped
+  -- Detecting C compile features
+  -- Detecting C compile features - done
+  -- Detecting CXX compiler ABI info
+  -- Detecting CXX compiler ABI info - done
+  -- Check for working CXX compiler: /usr/bin/g++ - skipped
+  -- Detecting CXX compile features
+  -- Detecting CXX compile features - done
+  -- Building using CMake version: 4.5.1
+  -- Found CUDAToolkit: /usr/local/cuda-13.0/targets/x86_64-linux/include;/usr/local/cuda-13.0/targets/x86_64-linux/include/cccl (found suitable version "13.0.88", minimum required is "11.8")
+  -- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+  -- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed
+  -- Looking for pthread_create in pthreads
+  -- Looking for pthread_create in pthreads - not found
+  -- Looking for pthread_create in pthread
+  -- Looking for pthread_create in pthread - found
+  -- Found Threads: TRUE
+  -- The CUDA compiler identification is NVIDIA 13.0.88 with host compiler GNU 8.5.0
+  -- Detecting CUDA compiler ABI info
+  -- Detecting CUDA compiler ABI info - done
+  -- Check for working CUDA compiler: /usr/local/cuda-13.0/bin/nvcc - skipped
+  -- Detecting CUDA compile features
+  -- Detecting CUDA compile features - done
+  -- Found OpenMP_C: -fopenmp (found version "4.5")
+  -- Found OpenMP_CXX: -fopenmp (found version "4.5")
+  -- Found OpenMP_CUDA: -fopenmp (found version "4.5")
+  -- Found OpenMP: TRUE (found version "4.5")
+  -- Using nccl library: NCCL_LIBRARY-NOTFOUND
+  CMake Error at /tmp/pip-build-env-vs99ubsa/normal/lib64/python3.11/site-packages/cmake/data/share/cmake-4.5/Modules/FindPackageHandleStandardArgs.cmake:290 (message):
+    Could NOT find NCCL (missing: NCCL_LIBRARY)
+  Call Stack (most recent call first):
+    /tmp/pip-build-env-vs99ubsa/normal/lib64/python3.11/site-packages/cmake/data/share/cmake-4.5/Modules/FindPackageHandleStandardArgs.cmake:654 (_FPHSA_FAILURE_MESSAGE)
+    cmake/modules/FindNCCL.cmake:69 (find_package_handle_standard_args)
+    CMakeLists.txt:243 (find_package)
+
+
+  -- Configuring incomplete, errors occurred!
+
+  *** CMake configuration failed
+  error: subprocess-exited-with-error
+  
+  × Building wheel for lightgbm (pyproject.toml) did not run successfully.
+  │ exit code: 1
+  ╰─> See above for output.
+  
+  note: This error originates from a subprocess, and is likely not a problem with pip.
+  full command: /usr/bin/python3 /home/xujiayi/.local/lib/python3.11/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py build_wheel /tmp/tmpyn9c61ng
+  cwd: /tmp/pip-install-k1g4hwsd/lightgbm_592f662db72a4326971297b87ac37d68
+  Building wheel for lightgbm (pyproject.toml): finished with status 'error'
+  ERROR: Failed building wheel for lightgbm
+Failed to build lightgbm
+
+[notice] A new release of pip is available: 24.3.1 -> 26.3.1
+[notice] To update, run: /usr/bin/python3 -m pip install --upgrade pip
+ERROR: ERROR: Failed to build installable wheels for some pyproject.toml based projects (lightgbm)

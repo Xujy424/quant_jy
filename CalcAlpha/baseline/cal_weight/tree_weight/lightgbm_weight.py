@@ -15,7 +15,8 @@ from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
     label_stats,
     daily_metrics,
     run_tree,
-    model_candidates
+    model_candidates,
+    tuned_params
 )
 
 
@@ -80,7 +81,6 @@ def fit_model(cache, a, b, c, d, candidates, refit,
             train_set = build_dataset(train, cfg)
             valid_set = build_dataset(valid, cfg, reference=train_set)
             signature = current
-            print(f'  binning={perf_counter()-mark:.2f}s', flush=True)
         mark = perf_counter()
 
         if early_stopping_rounds is None:
@@ -119,8 +119,6 @@ def fit_model(cache, a, b, c, d, candidates, refit,
             metrics = dict(model.best_score['valid'])
 
         score = metrics[valid_metric]
-        print(f'  {candidate}: train+valid={perf_counter()-mark:.2f}s, '
-              f'{valid_metric}={score:.6f}', flush=True)
 
         if np.isfinite(score) and (best is None or score > best[0]):
             best = (
@@ -141,7 +139,6 @@ def fit_model(cache, a, b, c, d, candidates, refit,
 
     # 使用 Train + Valid 和最优参数重新训练
     if refit:
-        print('  refitting...', flush=True)
         mark = perf_counter()
         merged = collect_samples(
             cache, chain(range(a, b), range(c, d))
@@ -152,12 +149,10 @@ def fit_model(cache, a, b, c, d, candidates, refit,
             num_boost_round=rounds
         )
 
-        print(f'  refit={perf_counter()-mark:.2f}s', flush=True)
-
     gain = model.feature_importance(importance_type='gain')
     predict = partial(model.predict, num_threads=cfg['num_threads'])
 
-    return predict, gain, chosen, rounds, metrics
+    return predict, gain, chosen, rounds, metrics, tuned_params(candidates, chosen)
 
 
 def calculate_weight(
@@ -173,22 +168,41 @@ def calculate_weight(
     ):
 
     base = dict(
-        objective='regression',  # 回归任务，使用平方误差损失
-        n_estimators=200,        # 最大 Boosting 迭代轮数
-        learning_rate=.05,       # 每棵新树的预测贡献程度
-        num_leaves=15,           # 每棵树允许的最大叶子数量
-        min_child_samples=100,   # 叶子节点最小样本数约束
-        reg_lambda=1.,           # L2 正则化惩罚系数
-        n_jobs=16,                # CPU 并行计算线程数
-        random_state=0,          # 随机种子
-        verbosity=-1             # 禁止大部分内部日志输出
+        objective='regression',
+
+        # Boosting
+        n_estimators=300,        # 最大迭代轮数，多少棵树
+        learning_rate=.05,       # 每棵树的缩减系数
+
+        # 树结构
+        num_leaves=50,           # 单颗树有多少叶子复杂度
+        max_depth=-1,            # 限制树的最大深度
+        min_child_samples=100,   # 叶子节点最小样本数
+        min_split_gain=0.,       # 最小分裂增益
+
+        # 正则化 
+        reg_alpha=0.,         # L1正则化
+        reg_lambda=1.,        # L2正则化
+
+        # 特征及样本采样
+        feature_fraction=.7,  # 特征子采样比例
+        bagging_fraction=1.,  # 样本子采样比例
+        bagging_freq=0,       # 样本子采样频率
+
+        # 分箱
+        max_bin=63,           # 分箱精度与计算速度
+
+        # 工程参数
+        n_jobs=32,
+        random_state=0,
+        verbosity=-1
     )
 
     candidates = model_candidates(
         base,
         params,
         param_grid,
-        [dict(num_leaves=k) for k in (7, 15, 31)]
+        [dict(num_leaves=k) for k in (31, 50, 72)]
     )
 
     fit = partial(
@@ -209,4 +223,18 @@ def calculate_weight(
 
 
 if __name__ == '__main__':
-    calculate_weight()
+    calculate_weight(
+        params=dict(
+            # device_type='cuda',
+            # gpu_device_id=0
+            feature_fraction=1
+        ),
+        param_grid=[
+            dict(
+                num_leaves=k,
+                min_child_samples=n
+            )
+            for k in (72, 128, 256)
+            for n in (50, 100, 200)
+        ]
+    )
