@@ -129,14 +129,26 @@ def rolling_cache(signal, returns, stock_valid, encode,
     executor = (ThreadPoolExecutor(max_workers=prepare_workers)
                 if prepare_workers > 1 else nullcontext(None))
     with executor as pool:
-        for a, b, c, d, ts, te in rolling_windows(
-            len(signal), train_days, valid_days, test_days, lag
-        ):
+        windows = iter(rolling_windows(len(signal), train_days, valid_days, test_days, lag))
+        window = next(windows, None)
+        pending = {}
+        while window is not None:
+            a, b, c, d, ts, te = window
             for t in list(cache):
                 if t < a:
                     del cache[t]
             days = [t for t in chain(range(a, b), range(c, d)) if t not in cache]
-            cache.update(pool.map(prepare, days) if pool else map(prepare, days))
+            if compact and pool:
+                jobs = [pending.pop(t) if t in pending else pool.submit(prepare, t) for t in days]
+                cache.update(job.result() for job in jobs)
+            else:
+                cache.update(pool.map(prepare, days) if pool else map(prepare, days))
+            window = next(windows, None)
+            # 树模型训练时，后台处理下一窗口新增截面；不进入当前 cache。
+            if compact and pool and window is not None:
+                aa, bb, cc, dd, _, _ = window
+                pending = {t: pool.submit(prepare, t)
+                           for t in chain(range(aa, bb), range(cc, dd)) if t not in cache}
             yield a, b, c, d, ts, te, cache
 
 

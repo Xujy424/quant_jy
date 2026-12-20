@@ -2,8 +2,11 @@
 from pathlib import Path
 from itertools import chain
 from functools import partial
+from concurrent.futures import ProcessPoolExecutor, wait
+from multiprocessing import get_context
+from tempfile import TemporaryDirectory
+from contextlib import nullcontext
 import sys
-from time import perf_counter
 import numpy as np
 import lightgbm as lgb
 
@@ -59,99 +62,102 @@ def feval(pred, _, stats, metric):
     ]
 
 
-def fit_model(cache, a, b, c, d, candidates, refit,
-              valid_metric, early_stopping_rounds):
-
-    train = collect_samples(cache, range(a, b))
-    valid = collect_samples(cache, range(c, d))
-
-    # 每个验证窗口仅计算一次标签统计量
-    stats = label_stats(valid[2], valid[1])
+def fit_candidates(items, train_set, valid_set, stats, valid_metric,
+                   early_stopping_rounds, refit):
+    """同一分箱的一组模型；只保留最优结果，避免逐个序列化。"""
     evaluate = partial(feval, stats=stats, metric=valid_metric)
-
-    # 同分箱参数共享 Dataset；不同分箱参数显式重建
-    signature, train_set, valid_set, best = None, None, None, None
-
-    for candidate in candidates:
-        mark = perf_counter()
-        cfg, rounds = model_config(candidate)
-
-        current = lgb.Dataset(None, params=cfg).get_params()
-        if current != signature:
-            train_set = build_dataset(train, cfg)
-            valid_set = build_dataset(valid, cfg, reference=train_set)
-            signature = current
-        mark = perf_counter()
-
+    best = None
+    for i, candidate, cfg, rounds in items:
         if early_stopping_rounds is None:
-            # 固定轮数：训练结束后只评价一次
-            model = lgb.train(
-                cfg,
-                train_set,
-                num_boost_round=rounds,
-                keep_training_booster=True
-            )
+            model = lgb.train(cfg, train_set, num_boost_round=rounds,
+                              keep_training_booster=True)
             model.add_valid(valid_set, 'valid')
-            metrics = {
-                r[1]: r[2]
-                for r in model.eval_valid(feval=evaluate)
-            }
-            model.free_dataset()
-
+            metrics = {r[1]: r[2] for r in model.eval_valid(feval=evaluate)}
         else:
-            # 早停模式：每轮根据指定验证指标评价
             model = lgb.train(
-                cfg,
-                train_set,
-                num_boost_round=rounds,
-                valid_sets=[valid_set],
-                valid_names=['valid'],
-                feval=evaluate,
-                callbacks=[
-                    lgb.early_stopping(
-                        early_stopping_rounds,
-                        first_metric_only=True,
-                        verbose=False
-                    ),
-                    lgb.log_evaluation(0)
-                ]
+                cfg, train_set, num_boost_round=rounds,
+                valid_sets=[valid_set], valid_names=['valid'], feval=evaluate,
+                keep_training_booster=True,
+                callbacks=[lgb.early_stopping(early_stopping_rounds,
+                           first_metric_only=True, verbose=False), lgb.log_evaluation(0)]
             )
             metrics = dict(model.best_score['valid'])
-
+        model.free_dataset()
         score = metrics[valid_metric]
+        if np.isfinite(score) and (best is None or (score, -i) > best[:2]):
+            rounds = model.best_iteration if model.best_iteration > 0 else rounds
+            best = (score, -i, candidate, cfg, rounds, metrics,
+                    None if refit else model)
+    return best
 
-        if np.isfinite(score) and (best is None or score > best[0]):
-            best = (
-                score,
-                candidate,
-                cfg,
-                model.best_iteration if model.best_iteration > 0 else rounds,
-                metrics,
-                model
-            )
+
+def fit_binary(items, train_path, valid_path, stats, valid_metric,
+               early_stopping_rounds, refit):
+    """独立进程从同一分箱文件加载，不复制原始浮点 X、不重新分箱。"""
+    cfg = items[0][2]
+    train_set = lgb.Dataset(train_path, params=cfg).construct()
+    valid_set = lgb.Dataset(valid_path, params=cfg, reference=train_set).construct()
+    best = fit_candidates(items, train_set, valid_set, stats, valid_metric,
+                          early_stopping_rounds, refit)
+    if best is not None and not refit:
+        best = (*best[:-1], best[-1].model_to_string(num_iteration=best[4]))
+    return best
+
+
+def fit_model(cache, a, b, c, d, candidates, refit,
+              valid_metric, early_stopping_rounds, executor=None, candidate_workers=1):
+    train = collect_samples(cache, range(a, b))
+    valid = collect_samples(cache, range(c, d))
+    stats = label_stats(valid[2], valid[1])
+
+    # 相同分箱参数即使在网格中不相邻，也只构建一次 Dataset。
+    groups = {}
+    for i, candidate in enumerate(candidates):
+        cfg, rounds = model_config(candidate)
+        signature = repr(sorted(lgb.Dataset(None, params=cfg).get_params().items()))
+        groups.setdefault(signature, []).append((i, candidate, cfg, rounds))
+
+    best = None
+    for items in groups.values():
+        cfg = items[0][2]
+        train_set = build_dataset(train, cfg)
+        valid_set = build_dataset(valid, cfg, reference=train_set)
+        if executor is not None and len(items) > 1:
+            # 各进程独立 Booster，避免 OpenMP fork 死锁及 Dataset 并发修改。
+            # 每个进程一批候选，分箱文件只加载一次；临时文件随当前组释放。
+            with TemporaryDirectory(prefix='lgbm_bins_') as folder:
+                train_path = str(Path(folder) / 'train.bin')
+                valid_path = str(Path(folder) / 'valid.bin')
+                train_set.save_binary(train_path)
+                valid_set.save_binary(valid_path)
+                del train_set, valid_set
+                jobs = [executor.submit(fit_binary, items[j::candidate_workers],
+                        train_path, valid_path, stats, valid_metric,
+                        early_stopping_rounds, refit)
+                        for j in range(min(candidate_workers, len(items)))]
+                # 先等待所有任务退出，再删除二进制文件（错误时也一样）。
+                wait(jobs)
+                results = [job.result() for job in jobs]
+        else:
+            results = [fit_candidates(items, train_set, valid_set, stats,
+                         valid_metric, early_stopping_rounds, refit)]
+            del train_set, valid_set
+        for result in results:
+            if result is not None and (best is None or result[:2] > best[:2]):
+                best = result
 
     if best is None:
         raise RuntimeError('没有有效的 LightGBM 验证结果')
-
-    _, chosen, cfg, rounds, metrics, model = best
-
-    del train_set, valid_set, train, valid, best
-
-    # 使用 Train + Valid 和最优参数重新训练
+    _, _, chosen, cfg, rounds, metrics, model = best
+    del train, valid, best
     if refit:
-        mark = perf_counter()
-        merged = collect_samples(
-            cache, chain(range(a, b), range(c, d))
-        )
-        model = lgb.train(
-            cfg,
-            build_dataset(merged, cfg),
-            num_boost_round=rounds
-        )
+        merged = collect_samples(cache, chain(range(a, b), range(c, d)))
+        model = lgb.train(cfg, build_dataset(merged, cfg), num_boost_round=rounds)
+    elif isinstance(model, str):
+        model = lgb.Booster(model_str=model)
 
     gain = model.feature_importance(importance_type='gain')
     predict = partial(model.predict, num_threads=cfg['num_threads'])
-
     return predict, gain, chosen, rounds, metrics, tuned_params(candidates, chosen)
 
 
@@ -164,7 +170,7 @@ def calculate_weight(
         name='sjk_lightgbm',
         valid_metric='ccc',
         early_stopping_rounds=10,
-        output_dir='.', prepare_workers=4
+        output_dir='.', prepare_workers=4, candidate_workers=1
     ):
 
     base = dict(
@@ -205,25 +211,27 @@ def calculate_weight(
         [dict(num_leaves=k) for k in (31, 50, 72)]
     )
 
-    fit = partial(
-        fit_model,
-        candidates=candidates,
-        refit=refit,
-        valid_metric=valid_metric,
-        early_stopping_rounds=early_stopping_rounds
-    )
-
-    return run_tree(
-        fit,
-        source, data_root,
-        train_days, valid_days, test_days,
-        lag, min_N_coverage, winsor,
-        name, valid_metric, refit, output_dir, prepare_workers
-    )
+    if candidate_workers < 1:
+        raise ValueError('candidate_workers 必须为正整数')
+    if candidate_workers > 1 and any(
+            c.get('device_type', c.get('device', 'cpu')) != 'cpu' for c in candidates):
+        raise ValueError('候选模型进程并行只支持 CPU')
+    workers = min(candidate_workers, len(candidates))
+    executor = (ProcessPoolExecutor(max_workers=workers, mp_context=get_context('spawn'))
+                if workers > 1 else nullcontext(None))
+    # 一个进程池复用整个滚动回测，不在每个窗口反复启动进程。
+    with executor as pool:
+        fit = partial(fit_model, candidates=candidates, refit=refit,
+                      valid_metric=valid_metric, early_stopping_rounds=early_stopping_rounds,
+                      executor=pool, candidate_workers=workers)
+        return run_tree(fit, source, data_root, train_days, valid_days, test_days,
+                        lag, min_N_coverage, winsor, name, valid_metric, refit,
+                        output_dir, prepare_workers)
 
 
 if __name__ == '__main__':
     calculate_weight(
+        candidate_workers=2,
         params=dict(
             # device_type='cuda',
             # gpu_device_id=0
