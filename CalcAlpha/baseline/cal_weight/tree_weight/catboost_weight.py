@@ -11,7 +11,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
-    collect_samples, label_stats, daily_metrics, run_tree, model_candidates
+    collect_samples, label_stats, daily_metrics, run_tree, model_candidates, tuned_params
 )
 
 
@@ -93,7 +93,7 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
     # CatBoost 默认回归重要性是 PredictionValuesChange，不是累计 Gain。
     importance = model.get_feature_importance(type='PredictionValuesChange')
     predict = partial(model.predict, thread_count=cfg["thread_count"])
-    return predict, importance, chosen, rounds, metrics
+    return predict, importance, chosen, rounds, metrics, tuned_params(candidates, chosen)
 
 
 def calculate_weight(source=None, data_root=None,

@@ -11,7 +11,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
-    collect_samples, label_stats, daily_metrics, run_tree, model_candidates
+    collect_samples, label_stats, daily_metrics, run_tree, model_candidates, tuned_params
 )
 
 
@@ -106,7 +106,7 @@ def fit_model(cache, a, b, c, d, candidates, refit, valid_metric, early_stopping
     for key, value in model.get_score(importance_type='total_gain').items():
         gain[int(key[1:])] = value
 
-    return model.inplace_predict, gain, chosen, rounds, metrics
+    return model.inplace_predict, gain, chosen, rounds, metrics, tuned_params(candidates, chosen)
 
 
 def calculate_weight(source=None, data_root=None,

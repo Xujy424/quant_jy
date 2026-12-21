@@ -1,6 +1,5 @@
 """滚动 LightGBM：每日等权 MSE，窗口内共享分箱，可选早停。"""
 import os
-os.environ['CUDA_VISIBLE_DEVICES'] = '4'
 from pathlib import Path
 from itertools import chain
 from functools import partial
@@ -9,7 +8,7 @@ from multiprocessing import get_context
 from tempfile import TemporaryDirectory
 from contextlib import nullcontext
 import sys
-import lightgbm as lgb
+from time import perf_counter
 import numpy as np
 
 if not __package__:
@@ -42,6 +41,8 @@ def model_config(candidate):
 
 
 def build_dataset(samples, cfg, reference=None):
+    import lightgbm as lgb
+
     xs, y, _, weight = samples
 
     return lgb.Dataset(
@@ -67,9 +68,21 @@ def feval(pred, _, stats, metric):
 def fit_candidates(items, train_set, valid_set, stats, valid_metric,
                    early_stopping_rounds, refit):
     """同一分箱的一组模型；只保留最优结果，避免逐个序列化。"""
-    evaluate = partial(feval, stats=stats, metric=valid_metric)
+    import lightgbm as lgb
+
+    eval_seconds = 0.
+
+    def evaluate(pred, data):
+        nonlocal eval_seconds
+        mark = perf_counter()
+        result = feval(pred, data, stats, valid_metric)
+        eval_seconds += perf_counter()-mark
+        return result
+
     best = None
     for i, candidate, cfg, rounds in items:
+        mark = perf_counter()
+        eval_seconds = 0.
         if early_stopping_rounds is None:
             model = lgb.train(cfg, train_set, num_boost_round=rounds,
                               keep_training_booster=True)
@@ -84,6 +97,8 @@ def fit_candidates(items, train_set, valid_set, stats, valid_metric,
                            first_metric_only=True, verbose=False), lgb.log_evaluation(0)]
             )
             metrics = dict(model.best_score['valid'])
+        print(f'  candidate={i+1}, train+valid={perf_counter()-mark:.2f}s, '
+              f'feval={eval_seconds:.2f}s', flush=True)
         model.free_dataset()
         score = metrics[valid_metric]
         if np.isfinite(score) and (best is None or (score, -i) > best[:2]):
@@ -96,6 +111,8 @@ def fit_candidates(items, train_set, valid_set, stats, valid_metric,
 def fit_binary(items, train_path, valid_path, stats, valid_metric,
                early_stopping_rounds, refit):
     """独立进程从同一分箱文件加载，不复制原始浮点 X、不重新分箱。"""
+    import lightgbm as lgb
+
     cfg = items[0][2]
     train_set = lgb.Dataset(train_path, params=cfg).construct()
     valid_set = lgb.Dataset(valid_path, params=cfg, reference=train_set).construct()
@@ -144,10 +161,15 @@ def print_tree_stats(model, rounds):
 
 
 def fit_model(cache, a, b, c, d, candidates, refit,
-              valid_metric, early_stopping_rounds, executor=None, candidate_workers=1):
+              valid_metric, early_stopping_rounds, executor=None, candidate_workers=1,
+              tree_stats=False):
+    import lightgbm as lgb
+
+    mark = perf_counter()
     train = collect_samples(cache, range(a, b))
     valid = collect_samples(cache, range(c, d))
     stats = label_stats(valid[2], valid[1])
+    print(f'  collect={perf_counter()-mark:.2f}s', flush=True)
 
     # 相同分箱参数即使在网格中不相邻，也只构建一次 Dataset。
     groups = {}
@@ -159,8 +181,10 @@ def fit_model(cache, a, b, c, d, candidates, refit,
     best = None
     for items in groups.values():
         cfg = items[0][2]
+        mark = perf_counter()
         train_set = build_dataset(train, cfg)
         valid_set = build_dataset(valid, cfg, reference=train_set)
+        print(f'  binning={perf_counter()-mark:.2f}s', flush=True)
         if executor is not None and len(items) > 1:
             # 各进程独立 Booster，避免 OpenMP fork 死锁及 Dataset 并发修改。
             # 每个进程一批候选，分箱文件只加载一次；临时文件随当前组释放。
@@ -190,15 +214,25 @@ def fit_model(cache, a, b, c, d, candidates, refit,
     _, _, chosen, cfg, rounds, metrics, model = best
     del train, valid, best
     if refit:
+        mark = perf_counter()
         merged = collect_samples(cache, chain(range(a, b), range(c, d)))
-        model = lgb.train(cfg, build_dataset(merged, cfg), num_boost_round=rounds)
+        merged_set = build_dataset(merged, cfg)
+        del merged
+        refit_bin = perf_counter()-mark
+        mark = perf_counter()
+        model = lgb.train(cfg, merged_set, num_boost_round=rounds, keep_training_booster=True)
+        model.free_dataset()
+        del merged_set
+        print(f'  refit_collect+bin={refit_bin:.2f}s, '
+              f'refit_train={perf_counter()-mark:.2f}s', flush=True)
     elif isinstance(model, str):
         model = lgb.Booster(model_str=model)
 
-    print_tree_stats(model, rounds)
+    if tree_stats:
+        print_tree_stats(model, rounds)
 
-    gain = model.feature_importance(importance_type='gain')
-    predict = partial(model.predict, num_threads=cfg['num_threads'])
+    gain = model.feature_importance(importance_type='gain', iteration=rounds)
+    predict = partial(model.predict, num_threads=cfg['num_threads'], num_iteration=rounds)
     return predict, gain, chosen, rounds, metrics, tuned_params(candidates, chosen)
 
 
@@ -211,7 +245,8 @@ def calculate_weight(
         name='sjk_lightgbm',
         valid_metric='ccc',
         early_stopping_rounds=10,
-        output_dir='.', prepare_workers=4, candidate_workers=1
+        output_dir='.', prepare_workers=4, candidate_workers=1,
+        gpu_devices=None, cache_dir=None, tree_stats=False
     ):
 
     base = dict(
@@ -252,6 +287,16 @@ def calculate_weight(
         [dict(num_leaves=k) for k in (31, 50, 72)]
     )
 
+    # 多 GPU 使用物理卡号隔离进程，进程内统一为逻辑设备 0。
+    if gpu_devices is not None:
+        gpu_devices = tuple(str(d) for d in gpu_devices)
+        if len(gpu_devices) < 2 or len(set(gpu_devices)) != len(gpu_devices):
+            raise ValueError('gpu_devices 仅用于多卡，至少指定两张不同的 GPU')
+        if candidate_workers != 1 or any(
+                c.get('device_type', c.get('device', 'cpu')) != 'cuda' for c in candidates):
+            raise ValueError('多卡窗口并行要求 CUDA 模型且 candidate_workers=1')
+        candidates = [dict(c, gpu_device_id=0) for c in candidates]
+
     if candidate_workers < 1:
         raise ValueError('candidate_workers 必须为正整数')
     if candidate_workers > 1 and any(
@@ -264,15 +309,21 @@ def calculate_weight(
     with executor as pool:
         fit = partial(fit_model, candidates=candidates, refit=refit,
                       valid_metric=valid_metric, early_stopping_rounds=early_stopping_rounds,
-                      executor=pool, candidate_workers=workers)
+                      executor=pool, candidate_workers=workers, tree_stats=tree_stats)
         return run_tree(fit, source, data_root, train_days, valid_days, test_days,
                         lag, min_N_coverage, winsor, name, valid_metric, refit,
-                        output_dir, prepare_workers)
+                        output_dir, prepare_workers, gpu_devices, cache_dir)
 
 
 if __name__ == '__main__':
+    # 单卡：外部环境优先；默认保留原 GPU 4。
+    os.environ.setdefault('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
         candidate_workers=1,
+        # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
+        # gpu_devices=(2, 3, 4),
+        # cache_dir='/path/to/local_ssd',
         early_stopping_rounds=20,
         params=dict(
             device_type='cuda',
