@@ -288,7 +288,7 @@ if __name__ == '__main__':
             dict(
                 num_leaves=k,
                 min_child_samples=n,
-                min_split_gain=15
+                min_split_gain=10
             )
             for k in (512, 1024)
             for n in (500, 1000)
