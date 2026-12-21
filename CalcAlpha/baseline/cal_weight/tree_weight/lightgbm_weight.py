@@ -271,24 +271,20 @@ def calculate_weight(
 if __name__ == '__main__':
     calculate_weight(
         candidate_workers=1,
+        early_stopping_rounds=20,
         params=dict(
             device_type='cuda',
             gpu_device_id=0,
-            feature_fraction=1
+            feature_fraction=1,
+            bagging_fraction=1
         ),
-        # param_grid=[
-        #     dict(
-        #         num_leaves=k,
-        #         min_child_samples=n
-        #     )
-        #     for k in (72, 128, 256)
-        #     for n in (50, 100, 200)
-        # ]
         param_grid=[
             dict(
-                num_leaves=1024,
+                num_leaves=512,
                 min_child_samples=500,
-                min_split_gain=0
+                min_split_gain=0,
+                learning_rate=0.01,
+                n_estimators=500
             )
         ]
     )

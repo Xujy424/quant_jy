@@ -322,4 +322,4 @@ def main(root="Z:/", variant=None, event_provider=None,
 
 
 if __name__ == "__main__":
-    main()
+    main(root='/data/shanghai/xujiayi/workflow/data')
