@@ -7,8 +7,8 @@ from multiprocessing import get_context
 from tempfile import TemporaryDirectory
 from contextlib import nullcontext
 import sys
-import numpy as np
 import lightgbm as lgb
+import numpy as np
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
@@ -103,6 +103,43 @@ def fit_binary(items, train_path, valid_path, stats, valid_metric,
         best = (*best[:-1], best[-1].model_to_string(num_iteration=best[4]))
     return best
 
+def print_tree_stats(model, rounds):
+    """统计树的实际叶子数量、分裂增益分布及低增益贡献。"""
+    trees = model.dump_model(num_iteration=rounds)['tree_info']
+    leaves = np.array([tree['num_leaves'] for tree in trees])
+
+    gains = []
+    for tree in trees:
+        stack = [tree['tree_structure']]
+        while stack:
+            node = stack.pop()
+            if 'split_gain' in node:
+                gains.append(node['split_gain'])
+                stack.extend([node['left_child'], node['right_child']])
+
+    if not gains:
+        return
+
+    g = np.asarray(gains)
+    q = np.percentile(g, [10, 25, 50, 75, 90, 99])
+    total = max(g.sum(), 1e-30)
+
+    print(
+        f'tree_stats: '
+        f'leaves_mean={leaves.mean():.1f}, '
+        f'leaves_max={leaves.max()}, '
+        f'splits={g.size}, '
+        f'gain_p10={q[0]:.6g}, '
+        f'gain_p25={q[1]:.6g}, '
+        f'gain_p50={q[2]:.6g}, '
+        f'gain_p75={q[3]:.6g}, '
+        f'gain_p90={q[4]:.6g}, '
+        f'gain_p99={q[5]:.6g}, '
+        f'low_gain25_share={g[g <= q[1]].sum() / total:.2%}, '
+        f'low_gain50_share={g[g <= q[2]].sum() / total:.2%}',
+        flush=True
+    )
+
 
 def fit_model(cache, a, b, c, d, candidates, refit,
               valid_metric, early_stopping_rounds, executor=None, candidate_workers=1):
@@ -155,6 +192,8 @@ def fit_model(cache, a, b, c, d, candidates, refit,
         model = lgb.train(cfg, build_dataset(merged, cfg), num_boost_round=rounds)
     elif isinstance(model, str):
         model = lgb.Booster(model_str=model)
+
+    print_tree_stats(model, rounds)
 
     gain = model.feature_importance(importance_type='gain')
     predict = partial(model.predict, num_threads=cfg['num_threads'])
@@ -231,18 +270,27 @@ def calculate_weight(
 
 if __name__ == '__main__':
     calculate_weight(
-        candidate_workers=2,
+        candidate_workers=1,
         params=dict(
-            # device_type='cuda',
-            # gpu_device_id=0
+            device_type='cuda',
+            gpu_device_id=0,
             feature_fraction=1
         ),
+        # param_grid=[
+        #     dict(
+        #         num_leaves=k,
+        #         min_child_samples=n
+        #     )
+        #     for k in (72, 128, 256)
+        #     for n in (50, 100, 200)
+        # ]
         param_grid=[
             dict(
                 num_leaves=k,
-                min_child_samples=n
+                min_child_samples=n,
+                min_split_gain=15
             )
-            for k in (72, 128, 256)
-            for n in (50, 100, 200)
+            for k in (512, 1024)
+            for n in (500, 1000)
         ]
     )
