@@ -1,5 +1,9 @@
 # 逐笔接入
 
+分钟计算另已参考旧smartmoney baseline的128股票分块批量排序、累计成交量及VWAP归约方式，替代逐股计算；保留本版本稳定降序并列处理。1024股×2400分钟模拟（含缺失、零量、并列评分）对照原逐股内核，四种分钟输出rtol/atol=1e-12通过。一次本机计时baseline从0.361降至0.188秒、price_impact从0.424降至0.305秒、vol_decay从0.425降至0.302秒、minute_enhanced从0.685降至0.432秒，仅为模拟内核计时，不代表真实全市场速度。逐笔事件仍使用独立事件筛选。
+
+旧baseline使用abs(R)/ln(股数)、含第0格、以amount/volume计算VWAP且默认排序非稳定；本版使用abs(R)/V**0.25、排除第0格、以close近似VWAP、稳定排序。因此两者不能直接将因子值当作相同定义比较。本次移植算法未改变这些既有口径。
+
 直接运行 smart_money_3.py，默认分别计算六个单因子，输出独立bin，不做因子间加权。也可调用 main(variant="trade_patient", start="2026-09-30", end="2026-09-30") 只算一个。
 
 数据默认读取 Z:/stock/l2/proc/YYYYMMDD 下 shwt/szwt、shcj/szcj、sh_shot_1m/sz_shot_1m.pq。main(l2_root=...) 可指定其他L2根目录。原文件只读，不修改供应商行情。

@@ -6,9 +6,9 @@ import numpy as np
 import pandas as pd
 
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from CalcAlpha.base.core import FactorBase
-from CalcAlpha.base.run import run_history
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from CalcFactor.base.core import FactorBase
+from CalcFactor.base.run import run_history
 
 @dataclass(frozen=True)
 class SmartMoneyConfig:

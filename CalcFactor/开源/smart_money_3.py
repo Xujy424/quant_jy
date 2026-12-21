@@ -111,6 +111,48 @@ def event_q(price, volume, key, config, *, kind, large=None):
     return q_value(price, volume, selected)
 
 
+def block_components(price, volume, score, impact, decay, config, variant):
+    """沿时间轴批量稳定排序，复用整体VWAP；列为股票。"""
+    valid = np.isfinite(price) & (price > 0) & np.isfinite(volume) & (volume > 0)
+    vol = np.where(valid, volume, 0.)
+    amount = np.where(valid, price, 0.) * vol
+
+    def select(key, eligible, fraction, descending):
+        eligible = eligible & np.isfinite(key)
+        order = np.argsort(np.where(eligible, -key if descending else key, np.inf),
+                           axis=0, kind="stable")
+        sorted_volume = np.take_along_axis(np.where(eligible, vol, 0.), order, axis=0)
+        cumulative = np.cumsum(sorted_volume, axis=0)
+        target = cumulative[-1] * fraction
+        boundary = np.argmax(cumulative >= target, axis=0)
+        chosen = (np.arange(len(price))[:, None] <= boundary) & (target > 0)
+        mask = np.zeros_like(eligible)
+        np.put_along_axis(mask, order, chosen, axis=0)
+        return mask & eligible
+
+    total_volume, total_amount = vol.sum(axis=0), amount.sum(axis=0)
+    overall = np.divide(total_amount, total_volume, out=np.full(price.shape[1], np.nan),
+                        where=total_volume > 0)
+
+    def q(mask):
+        selected_volume = np.where(mask, vol, 0.).sum(axis=0)
+        selected_amount = np.where(mask, amount, 0.).sum(axis=0)
+        selected_price = np.divide(selected_amount, selected_volume,
+                                   out=np.full_like(overall, np.nan), where=selected_volume > 0)
+        return selected_price / overall
+
+    initial = select(score, valid, config.fraction, True)
+    if variant == "baseline":
+        return {variant: q(initial)}
+    values = {}
+    for name, key, descending in (("price_impact", impact, True), ("vol_decay", decay, False)):
+        if variant in (name, "minute_enhanced", "smart_3"):
+            values[name] = q(select(key, initial, config.secondary_fraction, descending))
+    if variant in ("minute_enhanced", "smart_3"):
+        values['minute_enhanced'] = (values['price_impact'] + values['vol_decay']) / 2
+    return values
+
+
 from CalcFactor.base.core import FactorBase
 
 
@@ -161,9 +203,9 @@ class SmartMoney3(FactorBase):
         for left in range(0, self.axis.tick_count, 128) if days else ():
             right = min(left+128, self.axis.tick_count)
             block = [np.concatenate([day[k][:, left:right] for day in days]) for k in range(5)]
+            values = block_components(*block, params, params.variant)
             for offset, stock in enumerate(range(left, right)):
-                minute_values[stock] = window_components(*[a[:, offset] for a in block], params,
-                                                        variant=params.variant)
+                minute_values[stock] = {key: value[offset] for key, value in values.items()}
         for stock in range(self.axis.tick_count):
             values = minute_values.get(stock, {})
             for kind in needed:
