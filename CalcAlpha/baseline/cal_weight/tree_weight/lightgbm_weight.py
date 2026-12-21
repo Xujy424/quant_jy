@@ -291,6 +291,6 @@ if __name__ == '__main__':
                 min_split_gain=10
             )
             for k in (512, 1024)
-            for n in (500, 1000)
+            for n in (1000, 2000)
         ]
     )
