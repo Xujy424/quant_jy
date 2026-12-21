@@ -282,7 +282,7 @@ if __name__ == '__main__':
         ),
         param_grid=[
             dict(
-                num_leaves=256,
+                num_leaves=512,
                 min_child_samples=500,
                 min_split_gain=0,
                 learning_rate=0.01,
