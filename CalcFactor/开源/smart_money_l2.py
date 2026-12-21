@@ -33,42 +33,55 @@ class L2EventProvider:
         self.batch_size, self.interval = batch_size, snapshot_interval
         self._batch = None
         self._days = {}
+        self._raw = {}
+        self._window = None
+        self._ready = {}
 
     def available(self, start, end, kind):
         """每市场每窗口检查一次，缺历史文件时避免逐股票重复访问共享盘。"""
+        if self._window != (start,end):
+            self._window = (start,end)
+            self._ready.clear()
+            self._days = {k:x for k,x in self._days.items() if start <= k[0] <= end}
+            dates = {str(self.axis.trade_dates[d]).replace('-', '')[:8] for d in range(start,end+1)}
+            self._raw = {k:x for k,x in self._raw.items() if k[0] in dates}
+        if kind in self._ready:
+            return self._ready[kind]
         suffixes = ('wt', 'cj') if kind == 'trade_patient' else (('wt',) if kind == 'order_impact' else ('cj', '_shot_'+self.interval))
         ready = {}
         for ex in ('sh', 'sz'):
             ready[ex] = all((self.root/'proc'/str(self.axis.trade_dates[d]).replace('-', '')[:8]/(ex+s+'.pq')).is_file()
                             for d in range(start, end+1) for s in suffixes)
-        return np.array([ready['sh' if str(code).zfill(6).startswith('6') else 'sz'] for code in self.axis.ticks])
+        self._ready[kind] = np.array([ready['sh' if str(code).zfill(6).startswith('6') else 'sz'] for code in self.axis.ticks])
+        return self._ready[kind]
 
     def __call__(self, start, end, stock, kind):
+        if not self.available(start,end,kind)[stock]:
+            return None
         batch = stock // self.batch_size
-        marker = (batch, kind)
+        marker = batch
         if marker != self._batch:
             self._days.clear()
+            self._raw.clear()
             self._batch = marker
-        self._days = {d: x for d,x in self._days.items() if start <= d <= end}
-        left = batch*self.batch_size
-        codes = [int(x) for x in self.axis.ticks[left:left+self.batch_size]]
+            left = batch*self.batch_size
+            self._codes = [int(x) for x in self.axis.ticks[left:left+self.batch_size]]
+        codes = self._codes
         code = int(self.axis.ticks[stock])
-        exchange = 'sh' if str(code).zfill(6).startswith('6') else 'sz'
         parts = []
         for day in range(start, end+1):
             # 文件缺失是未知，不以短窗口替代。
             folder = self.root/'proc'/str(self.axis.trade_dates[day]).replace('-', '')[:8]
             suffixes = ('wt', 'cj') if kind == 'trade_patient' else (('wt',) if kind == 'order_impact' else ('cj', '_shot_'+self.interval))
-            if not all((folder/(exchange+s+'.pq')).is_file() for s in suffixes):
-                return None
-            if day not in self._days:
+            cache_key = (day,kind)
+            if cache_key not in self._days:
                 groups = {}
                 for ex in ('sh', 'sz'):
                     subset = [c for c in codes if ('sh' if str(c).zfill(6).startswith('6') else 'sz') == ex]
                     if subset and all((folder/(ex+s+'.pq')).is_file() for s in suffixes):
                         groups.update(self._load(folder, ex, subset, kind))
-                self._days[day] = groups
-            data = self._days[day].get(code)
+                self._days[cache_key] = groups
+            data = self._days[cache_key].get(code)
             if data is not None:
                 parts.append(data)
         if not parts:
@@ -77,7 +90,14 @@ class L2EventProvider:
 
     def _load(self, folder, exchange, codes, kind):
         def scan(suffix):
-            return pl.scan_parquet(folder/(exchange+suffix+'.pq')).filter(pl.col('SecurityID').is_in(codes))
+            key = (folder.name,exchange,suffix)
+            if key not in self._raw:
+                source = pl.scan_parquet(folder/(exchange+suffix+'.pq')).filter(pl.col('SecurityID').is_in(codes))
+                columns = (['SecurityID','BarTime','AskPrice1','BidPrice1'] if suffix.startswith('_shot') else
+                           ['SecurityID','ChannelNo','ApplSeqNum','TransactTime','Price','OrderQty','Side']
+                           + (['BidApplSeqNum','OfferApplSeqNum'] if suffix == 'cj' else []))
+                self._raw[key] = source.select(columns).collect(engine='streaming')
+            return self._raw[key].lazy()
         def clean(suffix):
             return scan(suffix).filter(continuous('TransactTime') & pl.col('Price').is_finite()
                                       & (pl.col('Price') > 0) & (pl.col('OrderQty') > 0))

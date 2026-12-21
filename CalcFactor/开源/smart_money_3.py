@@ -48,7 +48,7 @@ def q_value(price, volume, selected):
             / ((price[valid] @ volume[valid]) / volume[valid].sum()))
 
 
-def prepare_day(close, volume, horizon):
+def prepare_day(close, volume, horizon, enhanced=True):
     """整日全股票并行；前缀和同时计算窗口和及有效样本数。"""
     close, volume = np.asarray(close, float), np.asarray(volume, float)
     price, vol = close[1:], volume[1:]
@@ -57,6 +57,8 @@ def prepare_day(close, volume, horizon):
                     where=np.isfinite(close[:-1]) & (close[:-1] > 0)) - 1
     score = np.full_like(price, np.nan)
     score[valid] = np.abs(ret[valid]) / vol[valid] ** .25
+    if not enhanced:
+        return price, np.where(valid, vol, np.nan), score
     impact, decay = np.full_like(price, np.nan), np.full_like(price, np.nan)
     h, n = horizon, len(price)
     if n > 2*h:
@@ -81,19 +83,11 @@ def minute_components(days, config):
 
 
 def window_components(price, volume, score, impact, decay, config, variant=None):
-    initial = volume_select(score, volume, config.fraction)
-    result = {}
-    if variant in (None, "baseline"):
-        result["baseline"] = q_value(price, volume, initial)
-    for name, key, descending in (("price_impact", impact, True), ("vol_decay", decay, False)):
-        if variant not in (None, name, "minute_enhanced", "smart_3"):
-            continue
-        subset = volume_select(np.where(initial, key, np.nan), volume,
-                               config.secondary_fraction, descending=descending)
-        result[name] = q_value(price, volume, subset)
-    if variant in (None, "minute_enhanced", "smart_3"):
-        result["minute_enhanced"] = (result["price_impact"] + result["vol_decay"]) / 2
-    return result
+    """Single-stock compatibility wrapper around the shared numerical kernel."""
+    variants = ('baseline','price_impact','vol_decay','minute_enhanced') if variant is None else variant
+    arrays = [np.asarray(x)[:,None] if x is not None else None
+              for x in (price,volume,score,impact,decay)]
+    return {key:values[0] for key,values in block_components(*arrays,config,variants).items()}
 
 
 def event_q(price, volume, key, config, *, kind, large=None):
@@ -112,45 +106,49 @@ def event_q(price, volume, key, config, *, kind, large=None):
 
 
 def block_components(price, volume, score, impact, decay, config, variant):
-    """沿时间轴批量稳定排序，复用整体VWAP；列为股票。"""
+    """Contiguous stock/time rows: one primary sort, shared VWAP denominator."""
+    requested = set(variant) if isinstance(variant, tuple) else {variant}
+    price, volume, score = [np.ascontiguousarray(x.T) for x in (price, volume, score)]
     valid = np.isfinite(price) & (price > 0) & np.isfinite(volume) & (volume > 0)
-    vol = np.where(valid, volume, 0.)
-    amount = np.where(valid, price, 0.) * vol
+    volume = np.where(valid, volume, 0.)
+    amount = np.where(valid, price, 0.) * volume
+    total_volume, total_amount = volume.sum(axis=1), amount.sum(axis=1)
+    rank = np.arange(price.shape[1])[None, :]
 
-    def select(key, eligible, fraction, descending):
+    def select(key, eligible, fraction, descending, need_mask=False, need_q=True):
         eligible = eligible & np.isfinite(key)
         order = np.argsort(np.where(eligible, -key if descending else key, np.inf),
-                           axis=0, kind="stable")
-        sorted_volume = np.take_along_axis(np.where(eligible, vol, 0.), order, axis=0)
-        cumulative = np.cumsum(sorted_volume, axis=0)
-        target = cumulative[-1] * fraction
-        boundary = np.argmax(cumulative >= target, axis=0)
-        chosen = (np.arange(len(price))[:, None] <= boundary) & (target > 0)
-        mask = np.zeros_like(eligible)
-        np.put_along_axis(mask, order, chosen, axis=0)
-        return mask & eligible
+                           axis=1, kind='stable')
+        sorted_volume = np.take_along_axis(np.where(eligible, volume, 0.), order, axis=1)
+        cumulative = np.cumsum(sorted_volume, axis=1)
+        target = cumulative[:, -1] * fraction
+        boundary = np.argmax(cumulative >= target[:, None], axis=1)
+        chosen = (rank <= boundary[:, None]) & (target[:, None] > 0)
+        q = None
+        if need_q:
+            selected_volume = np.where(chosen, sorted_volume, 0.).sum(axis=1)
+            sorted_amount = np.take_along_axis(np.where(eligible, amount, 0.), order, axis=1)
+            selected_amount = np.where(chosen, sorted_amount, 0.).sum(axis=1)
+            denominator = selected_volume * total_amount
+            q = np.divide(selected_amount * total_volume, denominator,
+                          out=np.full(len(price), np.nan), where=denominator > 0)
+        mask = None
+        if need_mask:
+            mask = np.zeros_like(eligible)
+            np.put_along_axis(mask, order, chosen, axis=1)
+            mask &= eligible
+        return q, mask
 
-    total_volume, total_amount = vol.sum(axis=0), amount.sum(axis=0)
-    overall = np.divide(total_amount, total_volume, out=np.full(price.shape[1], np.nan),
-                        where=total_volume > 0)
-
-    def q(mask):
-        selected_volume = np.where(mask, vol, 0.).sum(axis=0)
-        selected_amount = np.where(mask, amount, 0.).sum(axis=0)
-        selected_price = np.divide(selected_amount, selected_volume,
-                                   out=np.full_like(overall, np.nan), where=selected_volume > 0)
-        return selected_price / overall
-
-    initial = select(score, valid, config.fraction, True)
-    if variant == "baseline":
-        return {variant: q(initial)}
-    values = {}
-    for name, key, descending in (("price_impact", impact, True), ("vol_decay", decay, False)):
-        if variant in (name, "minute_enhanced", "smart_3"):
-            values[name] = q(select(key, initial, config.secondary_fraction, descending))
-    if variant in ("minute_enhanced", "smart_3"):
-        values['minute_enhanced'] = (values['price_impact'] + values['vol_decay']) / 2
-    return values
+    enhanced = bool(requested - {'baseline'})
+    baseline, initial = select(score, valid, config.fraction, True, enhanced, 'baseline' in requested)
+    result = {'baseline': baseline} if 'baseline' in requested else {}
+    for name, key, descending in (('price_impact', impact, True), ('vol_decay', decay, False)):
+        if requested.intersection((name, 'minute_enhanced', 'smart_3')):
+            result[name], _ = select(np.ascontiguousarray(key.T), initial,
+                                     config.secondary_fraction, descending)
+    if requested.intersection(('minute_enhanced', 'smart_3')):
+        result['minute_enhanced'] = (result['price_impact'] + result['vol_decay']) / 2
+    return result
 
 
 from CalcFactor.base.core import FactorBase
@@ -164,56 +162,12 @@ class SmartMoney3(FactorBase):
         params = replace(params, variant=self.variant) if self.variant else params
         super().__init__(params, localdata=localdata, connection=connection)
         self.name = "ky_smart_money_" + params.variant
-        self.event_provider = event_provider
-        if event_provider is None and params.variant in ("trade_patient", "order_impact", "tick_spread", "smart_3"):
-            from CalcFactor.开源.smart_money_l2 import L2EventProvider
-            self.event_provider = L2EventProvider(localdata, root=l2_root)
-        self._days = {}
-        self._horizon = None
+        self._calculator = SharedCalculator(localdata,event_provider=event_provider,l2_root=l2_root)
 
     def calculate(self, asof, params, external=None):
         if self.variant:
             params = replace(params, variant=self.variant)
-        end = self.axis.date_position(asof)
-        start = end - params.lookback_days + 1
-        result = np.full(self.axis.tick_count, np.nan)
-        if start < 0:
-            return result
-        event_names = ("trade_patient", "order_impact", "tick_spread")
-        needed = event_names[:2] if params.variant == "smart_3" else ((params.variant,) if params.variant in event_names else ())
-        if needed and self.event_provider is None:
-            raise ValueError("逐笔版本需要 event_provider；详见数据契约")
-        available = {kind: self.event_provider.available(start, end, kind) for kind in needed} if hasattr(self.event_provider, 'available') else {}
-        if needed and available and not any(mask.any() for mask in available.values()):
-            return result
-        days = []
-        if params.variant not in event_names:
-            if self._horizon != params.horizon:
-                self._days.clear()
-                self._horizon = params.horizon
-            self._days = {d: value for d, value in self._days.items() if start <= d <= end}
-            for day in range(start, end+1):
-                if day not in self._days:
-                    close, volume = [self.localdata.read(f"m_essentials/{field}", day)
-                                     for field in ("close", "volume")]
-                    self._days[day] = prepare_day(close, volume, params.horizon)
-            days = [self._days[d] for d in range(start, end+1)]
-        # 分块拼接一次，避免逐股反复拼接十日数组以及全市场临时排序矩阵。
-        minute_values = {}
-        for left in range(0, self.axis.tick_count, 128) if days else ():
-            right = min(left+128, self.axis.tick_count)
-            block = [np.concatenate([day[k][:, left:right] for day in days]) for k in range(5)]
-            values = block_components(*block, params, params.variant)
-            for offset, stock in enumerate(range(left, right)):
-                minute_values[stock] = {key: value[offset] for key, value in values.items()}
-        for stock in range(self.axis.tick_count):
-            values = minute_values.get(stock, {})
-            for kind in needed:
-                data = self.event_provider(start, end, stock, kind) if kind not in available or available[kind][stock] else None
-                values[kind] = np.nan if data is None else event_q(**data, config=params, kind=kind)
-            result[stock] = ((values["minute_enhanced"] + values["trade_patient"] + values["order_impact"]) / 3
-                             if params.variant == "smart_3" else values[params.variant])
-        return result
+        return self._calculator.calculate(asof, params, (params.variant,))[params.variant]
 
 
 class SmartMoneyBaseline(SmartMoney3):
@@ -257,22 +211,113 @@ FACTOR_CLASSES = {cls.variant: cls for cls in (
     SmartTradeFlowPatient, SmartOrderFlowImpact, SmartTickSpread)}
 
 
+class SharedCalculator:
+    """日期为外层；分钟股票块并行，L2批次共享只读事件缓存。"""
+    def __init__(self, localdata, *, event_provider=None, l2_root=None, workers=2):
+        if workers < 1:
+            raise ValueError('workers必须为正')
+        self.localdata, self.axis = localdata, localdata.axis
+        self.provider = event_provider
+        self.l2_root, self.workers = l2_root, workers
+        self.days, self.mode = {}, None
+        self.executor = None
+
+    def calculate(self, asof, config, variants):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import nullcontext
+        variants = tuple(variants)
+        end = self.axis.date_position(asof)
+        start = end-config.lookback_days+1
+        output = {key: np.full(self.axis.tick_count, np.nan) for key in variants}
+        if start < 0:
+            return output
+        wanted = set(variants)
+        if 'smart_3' in wanted:
+            wanted.update(('minute_enhanced', 'trade_patient', 'order_impact'))
+        minute = wanted.intersection(('baseline', 'price_impact', 'vol_decay', 'minute_enhanced'))
+        if minute:
+            enhanced = minute != {'baseline'}
+            mode = (config.horizon, enhanced)
+            if mode != self.mode:
+                self.days.clear()
+                self.mode = mode
+            self.days = {d:x for d,x in self.days.items() if start <= d <= end}
+            for d in range(start,end+1):
+                if d not in self.days:
+                    self.days[d] = prepare_day(*[self.localdata.read('m_essentials/'+field,d)
+                                                for field in ('close','volume')],config.horizon,enhanced)
+            days = [self.days[d] for d in range(start,end+1)]
+            def compute(left):
+                right = min(left+128,self.axis.tick_count)
+                block = [np.concatenate([d[k][:,left:right] for d in days]) for k in range(len(days[0]))]
+                if not enhanced:
+                    block.extend((None,None))
+                return left,right,block_components(*block,config,'baseline' if not enhanced else tuple(minute))
+            for key in minute:
+                if key not in output:
+                    output[key] = np.full(self.axis.tick_count,np.nan)
+            context = nullcontext(self.executor) if self.executor is not None or self.workers == 1 else ThreadPoolExecutor(max_workers=self.workers)
+            with context as executor:
+                blocks = range(0,self.axis.tick_count,128)
+                computed = map(compute,blocks) if executor is None else executor.map(compute,blocks)
+                for left,right,values in computed:
+                    for key in minute:
+                        output[key][left:right] = values[key]
+        event = tuple(key for key in ('trade_patient','order_impact','tick_spread') if key in wanted)
+        if event:
+            if self.provider is None:
+                from CalcFactor.开源.smart_money_l2 import L2EventProvider
+                self.provider = L2EventProvider(self.localdata,root=self.l2_root)
+            ready = {key:self.provider.available(start,end,key) for key in event} if hasattr(self.provider,'available') else {}
+            for key in event:
+                if key not in output:
+                    output[key] = np.full(self.axis.tick_count,np.nan)
+            for stock in range(self.axis.tick_count):
+                for key in event:
+                    if key in ready and not ready[key][stock]:
+                        continue
+                    data = self.provider(start,end,stock,key)
+                    if data is not None:
+                        output[key][stock] = event_q(**data,config=config,kind=key)
+        if 'smart_3' in variants:
+            output['smart_3'] = (output['minute_enhanced']+output['trade_patient']+output['order_impact'])/3
+        return {key:output[key] for key in variants}
+
+
 def main(root="Z:/", variant=None, event_provider=None,
-         start="2010-01-01", end="2026-09-30", save=True, l2_root=None):
+         start="2010-01-01", end="2026-09-30", save=True, l2_root=None, workers=2):
     """默认分别计算六个单因子；L2缺失窗口输出NaN。"""
     from GetData import DataPool
-    from CalcFactor.base.run import run_history
+    from contextlib import ExitStack
+    from tqdm.auto import tqdm
+    from CalcFactor.base.core import factor_matrix
     with DataPool(root, asset="stock") as localdata:
         variants = (variant,) if variant else tuple(FACTOR_CLASSES)
         if any(key not in FACTOR_CLASSES for key in variants):
             raise ValueError("入口仅输出单因子：" + ", ".join(FACTOR_CLASSES))
-        print("本次依次计算并独立保存：" + ", ".join(FACTOR_CLASSES[key].name for key in variants), flush=True)
+        print("本次按日共享计算并独立保存：" + ", ".join(FACTOR_CLASSES[key].name for key in variants), flush=True)
+        begin,finish = np.datetime64(start,'D'),np.datetime64(end,'D')
+        if np.isnat(begin) or np.isnat(finish) or begin > finish:
+            raise ValueError('日期范围无效')
+        left,right = np.searchsorted(localdata.axis.trade_dates,begin),np.searchsorted(localdata.axis.trade_dates,finish,side='right')
+        dates = localdata.axis.trade_dates[left:right]
+        if not len(dates):
+            raise ValueError('区间没有交易日')
+        calculator = SharedCalculator(localdata,event_provider=event_provider,l2_root=l2_root,workers=workers)
         results = {}
-        for key in variants:
-            factor = FACTOR_CLASSES[key](SmartMoneyConfig(), localdata=localdata,
-                                         event_provider=event_provider, l2_root=l2_root)
-            print(f"开始：{factor.name}，区间 {start} 至 {end}", flush=True)
-            results[key] = run_history(factor, start, end, save=save)
+        with ExitStack() as stack:
+            if workers > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                calculator.executor = stack.enter_context(ThreadPoolExecutor(max_workers=workers))
+            stores = {}
+            for key in variants:
+                path = Path(root)/localdata.asset/'factor_pool'/(FACTOR_CLASSES[key].name+'.bin') if save else None
+                stores[key] = stack.enter_context(factor_matrix(path,localdata.axis)) if save else np.empty((len(dates),localdata.axis.tick_count),dtype='float32')
+                results[key] = (dates,None if save else stores[key],path)
+            for i,date in enumerate(tqdm(dates,desc='smart_money_shared',unit='day')):
+                values = calculator.calculate(date,SmartMoneyConfig(),variants)
+                for key in variants:
+                    stores[key][left+i if save else i,:localdata.axis.tick_count] = values[key]
         return results[variant] if variant else results
 
 
