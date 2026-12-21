@@ -1,5 +1,5 @@
-"""聪明钱 3.0 研究性复现，参数及数据契约见 smart_money_3.md。"""
-from dataclasses import dataclass
+"""聪明钱 3.0 独立因子；逐笔数据口径见 smart_money_l2.md。"""
+from dataclasses import dataclass, replace
 from pathlib import Path
 import sys
 import numpy as np
@@ -14,7 +14,7 @@ class SmartMoneyConfig:
     fraction: float = .2
     secondary_fraction: float = .5
     horizon: int = 5
-    variant: str = "minute_enhanced"
+    variant: str = "baseline"
 
     def __post_init__(self):
         if self.lookback_days < 1 or self.horizon < 1:
@@ -80,14 +80,19 @@ def minute_components(days, config):
     return window_components(*[np.concatenate(parts) for parts in zip(*prepared)], config)
 
 
-def window_components(price, volume, score, impact, decay, config):
+def window_components(price, volume, score, impact, decay, config, variant=None):
     initial = volume_select(score, volume, config.fraction)
-    result = {"baseline": q_value(price, volume, initial)}
+    result = {}
+    if variant in (None, "baseline"):
+        result["baseline"] = q_value(price, volume, initial)
     for name, key, descending in (("price_impact", impact, True), ("vol_decay", decay, False)):
+        if variant not in (None, name, "minute_enhanced", "smart_3"):
+            continue
         subset = volume_select(np.where(initial, key, np.nan), volume,
                                config.secondary_fraction, descending=descending)
         result[name] = q_value(price, volume, subset)
-    result["minute_enhanced"] = (result["price_impact"] + result["vol_decay"]) / 2
+    if variant in (None, "minute_enhanced", "smart_3"):
+        result["minute_enhanced"] = (result["price_impact"] + result["vol_decay"]) / 2
     return result
 
 
@@ -111,14 +116,22 @@ from CalcFactor.base.core import FactorBase
 
 class SmartMoney3(FactorBase):
     name = "ky_smart_money_3"
+    variant = None
 
-    def __init__(self, params, *, localdata, connection=None, event_provider=None):
+    def __init__(self, params, *, localdata, connection=None, event_provider=None, l2_root=None):
+        params = replace(params, variant=self.variant) if self.variant else params
         super().__init__(params, localdata=localdata, connection=connection)
+        self.name = "ky_smart_money_" + params.variant
         self.event_provider = event_provider
+        if event_provider is None and params.variant in ("trade_patient", "order_impact", "tick_spread", "smart_3"):
+            from CalcFactor.开源.smart_money_l2 import L2EventProvider
+            self.event_provider = L2EventProvider(localdata, root=l2_root)
         self._days = {}
         self._horizon = None
 
     def calculate(self, asof, params, external=None):
+        if self.variant:
+            params = replace(params, variant=self.variant)
         end = self.axis.date_position(asof)
         start = end - params.lookback_days + 1
         result = np.full(self.axis.tick_count, np.nan)
@@ -128,6 +141,9 @@ class SmartMoney3(FactorBase):
         needed = event_names[:2] if params.variant == "smart_3" else ((params.variant,) if params.variant in event_names else ())
         if needed and self.event_provider is None:
             raise ValueError("逐笔版本需要 event_provider；详见数据契约")
+        available = {kind: self.event_provider.available(start, end, kind) for kind in needed} if hasattr(self.event_provider, 'available') else {}
+        if needed and available and not any(mask.any() for mask in available.values()):
+            return result
         days = []
         if params.variant not in event_names:
             if self._horizon != params.horizon:
@@ -146,25 +162,76 @@ class SmartMoney3(FactorBase):
             right = min(left+128, self.axis.tick_count)
             block = [np.concatenate([day[k][:, left:right] for day in days]) for k in range(5)]
             for offset, stock in enumerate(range(left, right)):
-                minute_values[stock] = window_components(*[a[:, offset] for a in block], params)
+                minute_values[stock] = window_components(*[a[:, offset] for a in block], params,
+                                                        variant=params.variant)
         for stock in range(self.axis.tick_count):
             values = minute_values.get(stock, {})
             for kind in needed:
-                data = self.event_provider(start, end, stock, kind)
+                data = self.event_provider(start, end, stock, kind) if kind not in available or available[kind][stock] else None
                 values[kind] = np.nan if data is None else event_q(**data, config=params, kind=kind)
             result[stock] = ((values["minute_enhanced"] + values["trade_patient"] + values["order_impact"]) / 3
                              if params.variant == "smart_3" else values[params.variant])
         return result
 
 
-def main(root="Z:/", variant="minute_enhanced", event_provider=None):
+class SmartMoneyBaseline(SmartMoney3):
+    """基准聪明钱 Q。"""
+    variant = "baseline"
+    name = "ky_smart_money_baseline"
+
+
+class SmartPriceImpact(SmartMoney3):
+    """聪明价格冲击 Q。"""
+    variant = "price_impact"
+    name = "ky_smart_money_price_impact"
+
+
+class SmartVolDecay(SmartMoney3):
+    """聪明成交量衰减 Q。"""
+    variant = "vol_decay"
+    name = "ky_smart_money_vol_decay"
+
+
+class SmartTradeFlowPatient(SmartMoney3):
+    """聪明耐心执行 Q；需要逐笔数据适配。"""
+    variant = "trade_patient"
+    name = "ky_smart_money_trade_patient"
+
+
+class SmartOrderFlowImpact(SmartMoney3):
+    """聪明委托流冲击 Q；需要逐笔数据适配。"""
+    variant = "order_impact"
+    name = "ky_smart_money_order_impact"
+
+
+class SmartTickSpread(SmartMoney3):
+    """聪明价差 Q；需要盘口数据适配。"""
+    variant = "tick_spread"
+    name = "ky_smart_money_tick_spread"
+
+
+FACTOR_CLASSES = {cls.variant: cls for cls in (
+    SmartMoneyBaseline, SmartPriceImpact, SmartVolDecay,
+    SmartTradeFlowPatient, SmartOrderFlowImpact, SmartTickSpread)}
+
+
+def main(root="Z:/", variant=None, event_provider=None,
+         start="2010-01-01", end="2026-09-30", save=True, l2_root=None):
+    """默认分别计算六个单因子；L2缺失窗口输出NaN。"""
     from GetData import DataPool
     from CalcFactor.base.run import run_history
     with DataPool(root, asset="stock") as localdata:
-        factor = SmartMoney3(SmartMoneyConfig(variant=variant), localdata=localdata,
-                             event_provider=event_provider)
-        factor.name = "ky_smart_money_" + variant
-        return run_history(factor, "2010-01-01", "2026-09-30", save=True)
+        variants = (variant,) if variant else tuple(FACTOR_CLASSES)
+        if any(key not in FACTOR_CLASSES for key in variants):
+            raise ValueError("入口仅输出单因子：" + ", ".join(FACTOR_CLASSES))
+        print("本次依次计算并独立保存：" + ", ".join(FACTOR_CLASSES[key].name for key in variants), flush=True)
+        results = {}
+        for key in variants:
+            factor = FACTOR_CLASSES[key](SmartMoneyConfig(), localdata=localdata,
+                                         event_provider=event_provider, l2_root=l2_root)
+            print(f"开始：{factor.name}，区间 {start} 至 {end}", flush=True)
+            results[key] = run_history(factor, start, end, save=save)
+        return results[variant] if variant else results
 
 
 if __name__ == "__main__":
