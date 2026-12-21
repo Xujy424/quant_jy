@@ -1,0 +1,20 @@
+{
+  "date": "2026-09-28",
+  "stocks": 5490,
+  "original_subset_stocks": 64,
+  "days": 3,
+  "original_subset_seconds": 17.437737099971855,
+  "old_subset_kernel_seconds": 6.66423309998936,
+  "current_subset_kernel_seconds": 0.2882688000390772,
+  "current_full_market_seconds": [
+    4.858241900015855,
+    3.1462153999891598,
+    3.447012699994957
+  ],
+  "read_seconds": 0.028260399994906038,
+  "read_calls": 24,
+  "finite_comparisons": 181,
+  "max_abs_difference": 0.0,
+  "matching_nan_masks": true,
+  "profile": "         711716 function calls in 3.817 seconds\n\n   Ordered by: cumulative time\n   List reduced from 44 to 15 due to restriction <15>\n\n   ncalls  tottime  percall  cumtime  percall filename:lineno(function)\n        1    0.238    0.238    3.817    3.817 smart_money_3.py:121(calculate)\n     5490    0.172    0.000    3.578    0.001 smart_money_3.py:83(window_components)\n    16470    0.679    0.000    1.857    0.000 smart_money_3.py:29(volume_select)\n    16470    1.352    0.000    1.547    0.000 smart_money_3.py:42(q_value)\n    63432    0.048    0.000    1.017    0.000 fromnumeric.py:51(_wrapfunc)\n    15654    0.013    0.000    0.805    0.000 fromnumeric.py:1129(argsort)\n    15654    0.776    0.000    0.776    0.000 {method 'argsort' of 'numpy.ndarray' objects}\n    16470    0.032    0.000    0.149    0.000 numeric.py:680(flatnonzero)\n    47778    0.136    0.000    0.136    0.000 {method 'reduce' of 'numpy.ufunc' objects}\n    15654    0.011    0.000    0.123    0.000 fromnumeric.py:2879(cumsum)\n    31308    0.024    0.000    0.119    0.000 {method 'sum' of 'numpy.ndarray' objects}\n    15654    0.096    0.000    0.096    0.000 {method 'cumsum' of 'numpy.ndarray' objects}\n    31308    0.011    0.000    0.096    0.000 _methods.py:49(_sum)\n    16470    0.008    0.000    0.076    0.000 fromnumeric.py:2018(nonzero)\n    16470    0.015    0.000    0.075    0.000 {method 'any' of 'numpy.ndarray' objects}\n\n\n"
+}

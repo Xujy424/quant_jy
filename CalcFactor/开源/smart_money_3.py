@@ -1,0 +1,171 @@
+"""聪明钱 3.0 研究性复现，参数及数据契约见 smart_money_3.md。"""
+from dataclasses import dataclass
+from pathlib import Path
+import sys
+import numpy as np
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+
+@dataclass(frozen=True)
+class SmartMoneyConfig:
+    lookback_days: int = 10
+    fraction: float = .2
+    secondary_fraction: float = .5
+    horizon: int = 5
+    variant: str = "minute_enhanced"
+
+    def __post_init__(self):
+        if self.lookback_days < 1 or self.horizon < 1:
+            raise ValueError("窗口必须为正")
+        if not 0 < self.fraction <= 1 or not 0 < self.secondary_fraction <= 1:
+            raise ValueError("筛选比例必须在 (0,1] 内")
+        if self.variant not in ("baseline", "price_impact", "vol_decay", "minute_enhanced",
+                                "trade_patient", "order_impact", "tick_spread", "smart_3"):
+            raise ValueError("未知因子版本")
+
+
+def volume_select(key, volume, fraction, *, descending=True):
+    """含达到目标累计量的边界整条记录；并列按输入时间顺序。"""
+    valid = np.isfinite(key) & np.isfinite(volume) & (volume > 0)
+    indices = np.flatnonzero(valid)
+    selected = np.zeros(len(volume), dtype=bool)
+    if len(indices):
+        order = indices[np.argsort(-key[indices] if descending else key[indices], kind="stable")]
+        cumulative = np.cumsum(volume[order])
+        n = min(len(order), np.searchsorted(cumulative, fraction * cumulative[-1], side="left") + 1)
+        selected[order[:n]] = True
+    return selected
+
+
+def q_value(price, volume, selected):
+    valid = np.isfinite(price) & (price > 0) & np.isfinite(volume) & (volume > 0)
+    selected = valid & selected
+    if not selected.any():
+        return np.nan
+    return ((price[selected] @ volume[selected]) / volume[selected].sum()
+            / ((price[valid] @ volume[valid]) / volume[valid].sum()))
+
+
+def prepare_day(close, volume, horizon):
+    """整日全股票并行；前缀和同时计算窗口和及有效样本数。"""
+    close, volume = np.asarray(close, float), np.asarray(volume, float)
+    price, vol = close[1:], volume[1:]
+    valid = np.isfinite(price) & (price > 0) & np.isfinite(vol) & (vol > 0)
+    ret = np.divide(price, close[:-1], out=np.full_like(price, np.nan),
+                    where=np.isfinite(close[:-1]) & (close[:-1] > 0)) - 1
+    score = np.full_like(price, np.nan)
+    score[valid] = np.abs(ret[valid]) / vol[valid] ** .25
+    impact, decay = np.full_like(price, np.nan), np.full_like(price, np.nan)
+    h, n = horizon, len(price)
+    if n > 2*h:
+        def windows(values, mask):
+            sums = np.concatenate((np.zeros_like(values[:1]), np.cumsum(np.where(mask, values, 0.), axis=0)))
+            counts = np.concatenate((np.zeros_like(mask[:1], dtype=int), np.cumsum(mask, axis=0)))
+            return sums[h:] - sums[:-h], counts[h:] - counts[:-h]
+        sums, counts = windows(ret, np.isfinite(ret))
+        size = n - 2*h
+        good = (counts[:size] == h) & (counts[h+1:] == h)
+        impact[h:n-h] = np.where(good, np.abs(sums[h+1:] - sums[:size]), np.nan)
+        sums, counts = windows(vol, valid)
+        good = (counts[:size] == h) & (counts[h+1:] == h) & (sums[:size] > 0)
+        np.divide(sums[h+1:], sums[:size], out=decay[h:n-h], where=good)
+    return price, np.where(valid, vol, np.nan), score, impact, decay
+
+
+def minute_components(days, config):
+    """每个交易日为 (close, volume)，含第0格开盘参考价；单只股票。"""
+    prepared = [prepare_day(c, v, config.horizon) for c, v in days]
+    return window_components(*[np.concatenate(parts) for parts in zip(*prepared)], config)
+
+
+def window_components(price, volume, score, impact, decay, config):
+    initial = volume_select(score, volume, config.fraction)
+    result = {"baseline": q_value(price, volume, initial)}
+    for name, key, descending in (("price_impact", impact, True), ("vol_decay", decay, False)):
+        subset = volume_select(np.where(initial, key, np.nan), volume,
+                               config.secondary_fraction, descending=descending)
+        result[name] = q_value(price, volume, subset)
+    result["minute_enhanced"] = (result["price_impact"] + result["vol_decay"]) / 2
+    return result
+
+
+def event_q(price, volume, key, config, *, kind, large=None):
+    """按股票、十日窗口输入已排序事件；key分别为聪明度、方向差、价差。"""
+    price, volume, key = map(lambda x: np.asarray(x, float), (price, volume, key))
+    valid = np.isfinite(price) & (price > 0)
+    selected = volume_select(np.where(valid, key, np.nan), volume, config.fraction,
+                             descending=kind == "order_impact")
+    if kind == "trade_patient":
+        if large is None:
+            raise ValueError("耐心执行因子需要还原委托后的大单参与标记")
+        selected &= np.asarray(large, bool)
+    elif kind not in ("order_impact", "tick_spread"):
+        raise ValueError("未知事件类型")
+    return q_value(price, volume, selected)
+
+
+from CalcFactor.base.core import FactorBase
+
+
+class SmartMoney3(FactorBase):
+    name = "ky_smart_money_3"
+
+    def __init__(self, params, *, localdata, connection=None, event_provider=None):
+        super().__init__(params, localdata=localdata, connection=connection)
+        self.event_provider = event_provider
+        self._days = {}
+        self._horizon = None
+
+    def calculate(self, asof, params, external=None):
+        end = self.axis.date_position(asof)
+        start = end - params.lookback_days + 1
+        result = np.full(self.axis.tick_count, np.nan)
+        if start < 0:
+            return result
+        event_names = ("trade_patient", "order_impact", "tick_spread")
+        needed = event_names[:2] if params.variant == "smart_3" else ((params.variant,) if params.variant in event_names else ())
+        if needed and self.event_provider is None:
+            raise ValueError("逐笔版本需要 event_provider；详见数据契约")
+        days = []
+        if params.variant not in event_names:
+            if self._horizon != params.horizon:
+                self._days.clear()
+                self._horizon = params.horizon
+            self._days = {d: value for d, value in self._days.items() if start <= d <= end}
+            for day in range(start, end+1):
+                if day not in self._days:
+                    close, volume = [self.localdata.read(f"m_essentials/{field}", day)
+                                     for field in ("close", "volume")]
+                    self._days[day] = prepare_day(close, volume, params.horizon)
+            days = [self._days[d] for d in range(start, end+1)]
+        # 分块拼接一次，避免逐股反复拼接十日数组以及全市场临时排序矩阵。
+        minute_values = {}
+        for left in range(0, self.axis.tick_count, 128) if days else ():
+            right = min(left+128, self.axis.tick_count)
+            block = [np.concatenate([day[k][:, left:right] for day in days]) for k in range(5)]
+            for offset, stock in enumerate(range(left, right)):
+                minute_values[stock] = window_components(*[a[:, offset] for a in block], params)
+        for stock in range(self.axis.tick_count):
+            values = minute_values.get(stock, {})
+            for kind in needed:
+                data = self.event_provider(start, end, stock, kind)
+                values[kind] = np.nan if data is None else event_q(**data, config=params, kind=kind)
+            result[stock] = ((values["minute_enhanced"] + values["trade_patient"] + values["order_impact"]) / 3
+                             if params.variant == "smart_3" else values[params.variant])
+        return result
+
+
+def main(root="Z:/", variant="minute_enhanced", event_provider=None):
+    from GetData import DataPool
+    from CalcFactor.base.run import run_history
+    with DataPool(root, asset="stock") as localdata:
+        factor = SmartMoney3(SmartMoneyConfig(variant=variant), localdata=localdata,
+                             event_provider=event_provider)
+        factor.name = "ky_smart_money_" + variant
+        return run_history(factor, "2010-01-01", "2026-09-30", save=True)
+
+
+if __name__ == "__main__":
+    main()

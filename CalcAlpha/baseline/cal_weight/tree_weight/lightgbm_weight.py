@@ -287,10 +287,9 @@ if __name__ == '__main__':
         param_grid=[
             dict(
                 num_leaves=k,
-                min_child_samples=n,
-                min_split_gain=10
+                min_child_samples=500,
+                min_split_gain=5
             )
-            for k in (512, 1024)
-            for n in (1000, 2000)
+            for k in (512,1024)
         ]
     )

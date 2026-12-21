@@ -8,7 +8,7 @@ if __package__ in (None, ""):
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from CalcAlpha.base.core import factor_matrix
+from CalcFactor.base.core import factor_matrix
 
 
 
@@ -50,7 +50,7 @@ def run_history(
 if __name__ == "__main__":
     # 在 IDE 直接运行；替换因子实例即可计算自己的因子。
     from GetData import DataPool
-    from CalcAlpha.base.example import Momentum, MomentumParams
+    from CalcFactor.base.example import Momentum, MomentumParams
 
     ROOT = Path("Z:/")
     START_DATE = "2021-01-01"
