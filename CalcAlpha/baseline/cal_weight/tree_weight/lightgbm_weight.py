@@ -1,4 +1,6 @@
 """滚动 LightGBM：每日等权 MSE，窗口内共享分箱，可选早停。"""
+import os
+os.environ['CUDA_VISIBLE_DEVICES'] = '4'
 from pathlib import Path
 from itertools import chain
 from functools import partial
@@ -280,7 +282,7 @@ if __name__ == '__main__':
         ),
         param_grid=[
             dict(
-                num_leaves=512,
+                num_leaves=256,
                 min_child_samples=500,
                 min_split_gain=0,
                 learning_rate=0.01,
