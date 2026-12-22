@@ -10,7 +10,7 @@ if not __package__:
 from CalcAlpha.baseline.data_utils import ROOT, DATA_ROOT, load_signal, standardize, save_factor
 
 
-def calculate_equal(source=ROOT, data_root=DATA_ROOT, block_size=256, name='sjk_equal'):
+def calculate_equal(source=ROOT, data_root=DATA_ROOT, block_size=16, name='sjk_equal'):
     """Compute and save the equal-weight composite in date blocks."""
     dates, ticks, signal = load_signal(source)
     values = np.full((len(dates), len(ticks)), np.nan, dtype=np.float32)

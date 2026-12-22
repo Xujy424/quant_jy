@@ -11,7 +11,7 @@ from CalcAlpha.baseline.data_utils import ROOT, DATA_ROOT, load_signal, standard
 
 
 def calculate_weight(source=ROOT, data_root=DATA_ROOT, window=252,
-                     min_periods=60, lag=0, block_size=256, name='sjk_icir'):
+                     min_periods=60, lag=0, block_size=16, name='sjk_icir'):
     """Compute and save the signed rolling ICIR composite in date blocks."""
     dates, ticks, signal = load_signal(source)
     ic_path = Path(source) / 'factor_ic.bin'

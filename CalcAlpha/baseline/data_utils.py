@@ -31,7 +31,11 @@ def load_stock_valid(dates, ticks, data_root=DATA_ROOT):
 def load_binary(path, shape):
     """Map a float32/float64 binary array using its shape and file size."""
     path = Path(path)
-    dtype = np.dtype(f'f{path.stat().st_size // int(np.prod(shape))}')
+    count = int(np.prod(shape))
+    size = path.stat().st_size
+    if count <= 0 or size not in (count * 4, count * 8):
+        raise ValueError(f'{path}: 文件大小 {size} 与形状 {shape} 不匹配')
+    dtype = np.dtype(f'f{size // count}')
     return np.memmap(path, dtype=dtype, mode='r', shape=shape)
 
 

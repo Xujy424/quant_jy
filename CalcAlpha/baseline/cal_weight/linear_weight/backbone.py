@@ -179,10 +179,10 @@ def calculate_weights(specs, source=None, data_root=None, train_days=504,
                   f'pred_std={metrics["pred_std"][j]:.6f}', flush=True)
 
         W = np.nan_to_num(np.column_stack([p[2] for p in final]), nan=0.).astype(np.float32)
-        active = (W != 0).astype(np.float32)
+        active = W != 0
         for t in range(ts, te):
             x, _, _ = process_features(signal[t], stock_valid[t], min_N_coverage, winsor)
-            has = np.isfinite(x).T.astype(np.float32) @ active > 0
+            has = np.isfinite(x).T @ active
             pred = np.nan_to_num(x, nan=0.).T @ W
             for j, k in enumerate(keys):
                 values[k][t] = np.where(has[:, j], pred[:, j], np.nan)
