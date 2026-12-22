@@ -323,7 +323,7 @@ if __name__ == '__main__':
         candidate_workers=1,
         name='sjk_lightgbm',  # 保留当前输出名称
         # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
-        # gpu_devices=(2, 3, 4),
+        gpu_devices=(0,1,2,3,4,5,6,7),
         # cache_dir='/path/to/local_ssd',
         early_stopping_rounds=20,
         params=dict(
