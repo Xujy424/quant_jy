@@ -334,8 +334,8 @@ if __name__ == '__main__':
         ),
         param_grid=[
             dict(
-                num_leaves=128,
-                min_child_samples=1000,
+                num_leaves=512,
+                min_child_samples=300,
                 min_split_gain=0,
                 learning_rate=0.05,
                 n_estimators=500

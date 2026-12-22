@@ -292,8 +292,8 @@ if __name__ == '__main__':
     calculate_weight(
         fusion=1.,
         # fusion_grid=(0.,.25,.5,.75,1.,1.25),
-        # gpu_devices=(4,5,6,7),
-        cache_dir='/dev/shm',
+        gpu_devices=(4,5,6,7),
+        # cache_dir='/dev/shm',
         params=dict(device_type='cuda',gpu_device_id=0,n_jobs=8),
         param_grid=[dict(num_leaves=63,min_child_samples=1000,learning_rate=.05,n_estimators=1000)]
     )
