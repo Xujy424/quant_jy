@@ -1,1 +1,7 @@
 python -m SingleFactorTest.report.web --root Z:/ --port 8765
+
+
+rm -r -- /tmp/tree_samples_2rr42c35
+df -h /tmp
+df -h /dev/shm
+free -h
