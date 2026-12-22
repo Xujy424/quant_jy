@@ -162,9 +162,9 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_VISIBLE_DEVICES','4')
     calculate_weight(
         fusion=1.,
-        # fusion_grid=(0.,.25,.5,.75,1.,1.25),
+        fusion_grid=(0.,.25,.5,.75,1.,1.25,1.5,1.75,2.),
         gpu_devices=(0,1,2,3,4,5,6,7),
-        cache_dir='/dev/shm',
-        params=dict(device_type='cuda',gpu_device_id=0,n_jobs=8),
-        param_grid=[dict(num_leaves=128,min_child_samples=500,learning_rate=.05,n_estimators=500)]
+        #cache_dir='/dev/shm',
+        params=dict(device_type='cuda',gpu_device_id=0,n_jobs=9),
+        param_grid=[dict(num_leaves=512,min_child_samples=500,learning_rate=.05,n_estimators=500)]
     )

@@ -346,11 +346,13 @@ if __name__ == '__main__':
         ),
         param_grid=[
             dict(
-                num_leaves=1024,
-                min_child_samples=300,
+                num_leaves=k,
+                min_child_samples=n,
                 min_split_gain=0,
                 learning_rate=0.05,
                 n_estimators=500
             )
+            for k in (256,512,1024)
+            for n in (300,500,100)
         ]
     )
