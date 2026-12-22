@@ -337,7 +337,7 @@ if __name__ == '__main__':
                 num_leaves=128,
                 min_child_samples=1000,
                 min_split_gain=0,
-                learning_rate=0.1,
+                learning_rate=0.05,
                 n_estimators=500
             )
         ]
