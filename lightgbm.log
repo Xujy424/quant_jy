@@ -1,9 +1,0 @@
-nohup: ignoring input
-Traceback (most recent call last):
-  File "/home/xujiayi/PycharmProjects/infrastructure/quant_jy/quant_jy/./CalcAlpha/baseline/cal_weight/tree_weight/lightgbm_weight.py", line 16, in <module>
-    from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
-  File "/home/xujiayi/PycharmProjects/infrastructure/quant_jy/quant_jy/CalcAlpha/baseline/cal_weight/tree_weight/backbone.py", line 5, in <module>
-    from CalcAlpha.baseline.cal_weight.backbone import (
-  File "/home/xujiayi/PycharmProjects/infrastructure/quant_jy/quant_jy/CalcAlpha/baseline/cal_weight/backbone.py", line 8, in <module>
-    import pandas as pd
-ModuleNotFoundError: No module named 'pandas'
