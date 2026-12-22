@@ -1,6 +1,6 @@
 """线性/树模型共用流程：数据、截面、滚动窗口、缓存及输出。"""
 from pathlib import Path
-from itertools import chain, islice
+from itertools import chain
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -118,10 +118,10 @@ def prepare_day(t, signal, returns, stock_valid, encode, lag, min_cov, winsor, c
 
 def rolling_cache(signal, returns, stock_valid, encode,
                   train_days, valid_days, test_days, lag, min_cov, winsor,
-                  compact=False, prepare_workers=1, window_batch=1):
-    """滚动复用历史缓存；分箱缓存模式按组准备新增截面。"""
-    if prepare_workers < 1 or window_batch < 1:
-        raise ValueError('prepare_workers / window_batch 必须为正整数')
+                  compact=False, prepare_workers=1):
+    """滚动复用历史缓存，只并行计算新增截面。"""
+    if prepare_workers < 1:
+        raise ValueError('prepare_workers 必须为正整数')
     prepare = partial(prepare_day, signal=signal, returns=returns,
                       stock_valid=stock_valid, encode=encode, lag=lag,
                       min_cov=min_cov, winsor=winsor, compact=compact)
@@ -130,33 +130,26 @@ def rolling_cache(signal, returns, stock_valid, encode,
                 if prepare_workers > 1 else nullcontext(None))
     with executor as pool:
         windows = iter(rolling_windows(len(signal), train_days, valid_days, test_days, lag))
-        batch = list(islice(windows, window_batch))
+        window = next(windows, None)
         pending = {}
-        while batch:
-            first = batch[0][0]
+        while window is not None:
+            a, b, c, d, ts, te = window
             for t in list(cache):
-                if t < first:
+                if t < a:
                     del cache[t]
-            days = [t for t in window_days(batch) if t not in cache]
+            days = [t for t in chain(range(a, b), range(c, d)) if t not in cache]
             if compact and pool:
                 jobs = [pending.pop(t) if t in pending else pool.submit(prepare, t) for t in days]
                 cache.update(job.result() for job in jobs)
             else:
                 cache.update(pool.map(prepare, days) if pool else map(prepare, days))
-            following = list(islice(windows, window_batch))
-            # 同一条预取链路：当前组训练时，后台只处理下一组尚未缓存的日期。
-            if compact and pool:
+            window = next(windows, None)
+            # 树模型训练时，后台处理下一窗口新增截面；不进入当前 cache。
+            if compact and pool and window is not None:
+                aa, bb, cc, dd, _, _ = window
                 pending = {t: pool.submit(prepare, t)
-                           for t in window_days(following) if t not in cache}
-            for window in batch:
-                yield (*window, cache)
-            batch = following
-
-
-def window_days(windows):
-    """按日期去重，保留各窗口 Train/Valid 的原始范围。"""
-    return sorted({t for a, b, c, d, _, _ in windows
-                   for t in chain(range(a,b), range(c,d))})
+                           for t in chain(range(aa, bb), range(cc, dd)) if t not in cache}
+            yield a, b, c, d, ts, te, cache
 
 
 def window_record(dates, a, b, c, d, ts, te):

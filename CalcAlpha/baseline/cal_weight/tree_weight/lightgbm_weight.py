@@ -1,4 +1,4 @@
-"""滚动 LightGBM：每日等权 MSE，可选因果分组分箱缓存。"""
+"""滚动 LightGBM：每日等权 MSE，窗口内共享分箱，可选早停。"""
 import os
 from pathlib import Path
 from itertools import chain
@@ -20,7 +20,7 @@ from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
     daily_metrics,
     run_tree,
     model_candidates,
-    tuned_params, SharedSamples
+    tuned_params
 )
 
 
@@ -53,50 +53,6 @@ def build_dataset(samples, cfg, reference=None):
         reference=reference,
         free_raw_data=True
     ).construct()
-
-
-class BinCache:
-    """首窗训练集拟合分箱；组内所有样本在同一映射下编码一次。"""
-
-    def __init__(self, cache, a, b, c, d, step, windows, train, cfg):
-        import lightgbm as lgb
-
-        self.anchor = a
-        # 单卡 cache 已按组准备；多卡 mmap 包含全历史所需日。
-        if isinstance(cache, SharedSamples):
-            last = len(cache.ptr)-1
-            windows = min(windows, (last-1-(d+c-b))//step+1)
-        else:
-            windows = min(windows, (max(cache)+1-d)//step+1)
-        days = sorted({t+i*step for i in range(windows)
-                       for t in chain(range(a,b), range(c,d))})
-        xs, self.spans = [], {}
-        n = 0
-        for t in days:
-            sample = cache[t]
-            size = 0 if sample is None else len(sample[1])
-            if size:
-                xs.append(sample[0])
-            self.spans[t] = (n, n+size)
-            n += size
-        if not 0 < n <= np.iinfo(np.int32).max:
-            raise ValueError('分箱缓存的样本数无效或超过 LightGBM int32 上限')
-        # 必须先完成首窗 reference，后续日期仅按其规则进行编码。
-        reference = build_dataset(train, cfg)
-        self.dataset = lgb.Dataset(
-            xs, label=np.zeros(n, dtype=np.float32), reference=reference,
-            params=cfg, free_raw_data=True
-        ).construct()
-
-    def subset(self, days, samples, cfg):
-        """仅选择当前窗口行；标签/每日等权权重按原窗口重新设置。"""
-        spans = [self.spans[t] for t in days]
-        indices = np.concatenate([np.arange(a, b, dtype=np.int32) for a, b in spans])
-        _, y, _, weight = samples
-        if len(indices) != len(y):
-            raise RuntimeError('分箱子集与当前窗口标签不匹配')
-        ds = self.dataset.subset(indices.tolist(), params=cfg).construct()
-        return ds.set_label(y).set_weight(weight)
 
 
 def feval(pred, _, stats, metric):
@@ -206,7 +162,7 @@ def print_tree_stats(model, rounds):
 
 def fit_model(cache, a, b, c, d, candidates, refit,
               valid_metric, early_stopping_rounds, executor=None, candidate_workers=1,
-              tree_stats=False, bin_cache_windows=1, test_days=21, bin_state=None):
+              tree_stats=False):
     import lightgbm as lgb
 
     mark = perf_counter()
@@ -222,35 +178,13 @@ def fit_model(cache, a, b, c, d, candidates, refit,
         signature = repr(sorted(lgb.Dataset(None, params=cfg).get_params().items()))
         groups.setdefault(signature, []).append((i, candidate, cfg, rounds))
 
-    bins = None
-    if bin_cache_windows > 1:
-        if len(groups) != 1 or executor is not None or bin_state is None:
-            raise ValueError('增量分箱要求候选共用分箱参数、candidate_workers=1')
-        anchor = a // (test_days*bin_cache_windows) * (test_days*bin_cache_windows)
-        signature, items = next(iter(groups.items()))
-        if bin_state.get('anchor') != anchor or bin_state.get('signature') != signature:
-            if a != anchor:
-                raise RuntimeError('分箱缓存必须从组首窗口开始')
-            bin_state.clear()
-            mark = perf_counter()
-            bins = BinCache(cache, a, b, c, d, test_days, bin_cache_windows, train, items[0][2])
-            bin_state.update(anchor=anchor, signature=signature, bins=bins)
-            print(f'  bin_cache_build={perf_counter()-mark:.2f}s, anchor={anchor}', flush=True)
-        else:
-            bins = bin_state['bins']
-
     best = None
     for items in groups.values():
         cfg = items[0][2]
         mark = perf_counter()
-        if bins is None:
-            train_set = build_dataset(train, cfg)
-            valid_set = build_dataset(valid, cfg, reference=train_set)
-            print(f'  binning={perf_counter()-mark:.2f}s', flush=True)
-        else:
-            train_set = bins.subset(range(a,b), train, cfg)
-            valid_set = bins.subset(range(c,d), valid, cfg)
-            print(f'  bin_cache_subset={perf_counter()-mark:.2f}s', flush=True)
+        train_set = build_dataset(train, cfg)
+        valid_set = build_dataset(valid, cfg, reference=train_set)
+        print(f'  binning={perf_counter()-mark:.2f}s', flush=True)
         if executor is not None and len(items) > 1:
             # 各进程独立 Booster，避免 OpenMP fork 死锁及 Dataset 并发修改。
             # 每个进程一批候选，分箱文件只加载一次；临时文件随当前组释放。
@@ -282,8 +216,7 @@ def fit_model(cache, a, b, c, d, candidates, refit,
     if refit:
         mark = perf_counter()
         merged = collect_samples(cache, chain(range(a, b), range(c, d)))
-        merged_set = (build_dataset(merged, cfg) if bins is None else
-                      bins.subset(chain(range(a,b), range(c,d)), merged, cfg))
+        merged_set = build_dataset(merged, cfg)
         del merged
         refit_bin = perf_counter()-mark
         mark = perf_counter()
@@ -300,8 +233,6 @@ def fit_model(cache, a, b, c, d, candidates, refit,
 
     gain = model.feature_importance(importance_type='gain', iteration=rounds)
     predict = partial(model.predict, num_threads=cfg['num_threads'], num_iteration=rounds)
-    if bins is not None:
-        chosen = dict(chosen, bin_cache_windows=bin_cache_windows, bin_anchor=bins.anchor)
     return predict, gain, chosen, rounds, metrics, tuned_params(candidates, chosen)
 
 
@@ -315,7 +246,7 @@ def calculate_weight(
         valid_metric='ccc',
         early_stopping_rounds=10,
         output_dir='.', prepare_workers=4, candidate_workers=1,
-        gpu_devices=None, cache_dir=None, tree_stats=False, bin_cache_windows=1
+        gpu_devices=None, cache_dir=None, tree_stats=False
     ):
 
     base = dict(
@@ -366,10 +297,6 @@ def calculate_weight(
             raise ValueError('多卡窗口并行要求 CUDA 模型且 candidate_workers=1')
         candidates = [dict(c, gpu_device_id=0) for c in candidates]
 
-    if not isinstance(bin_cache_windows, int) or bin_cache_windows < 1:
-        raise ValueError('bin_cache_windows 必须为正整数')
-    if bin_cache_windows > 1 and candidate_workers != 1:
-        raise ValueError('增量分箱要求 candidate_workers=1')
     if candidate_workers < 1:
         raise ValueError('candidate_workers 必须为正整数')
     if candidate_workers > 1 and any(
@@ -382,11 +309,10 @@ def calculate_weight(
     with executor as pool:
         fit = partial(fit_model, candidates=candidates, refit=refit,
                       valid_metric=valid_metric, early_stopping_rounds=early_stopping_rounds,
-                      executor=pool, candidate_workers=workers, tree_stats=tree_stats,
-                      bin_cache_windows=bin_cache_windows, test_days=test_days, bin_state={})
+                      executor=pool, candidate_workers=workers, tree_stats=tree_stats)
         return run_tree(fit, source, data_root, train_days, valid_days, test_days,
                         lag, min_N_coverage, winsor, name, valid_metric, refit,
-                        output_dir, prepare_workers, gpu_devices, cache_dir, bin_cache_windows)
+                        output_dir, prepare_workers, gpu_devices, cache_dir)
 
 
 if __name__ == '__main__':
@@ -395,8 +321,7 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
         candidate_workers=1,
-        bin_cache_windows=4,  # 1 = 原独立分箱；4 = 每四个窗口共用首窗分箱
-        name='sjk_lightgbm_cache',  # 独立输出，避免覆盖原独立分箱因子
+        name='sjk_lightgbm_cache',  # 保留当前输出名称
         # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
         # gpu_devices=(2, 3, 4),
         # cache_dir='/path/to/local_ssd',

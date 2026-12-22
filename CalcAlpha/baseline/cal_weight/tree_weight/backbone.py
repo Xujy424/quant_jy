@@ -9,7 +9,7 @@ import os
 import numpy as np
 
 from CalcAlpha.baseline.cal_weight.backbone import (
-    process_features, load_data, rolling_cache, rolling_windows, prepare_day, window_record, save_output, window_days
+    process_features, load_data, rolling_cache, rolling_windows, prepare_day, window_record, save_output
 )
 
 
@@ -160,7 +160,10 @@ def prepare_shared(folder, signal, returns, stock_valid, windows,
                    lag, min_cov, winsor, prepare_workers):
     """只缓存 Train/Valid 所需日期；分批准备，顺序写盘，内存不随历史增长。"""
     folder = Path(folder)
-    days = window_days(windows)
+    needed = np.zeros(len(signal), dtype=bool)
+    for a, b, c, d, _, _ in windows:
+        needed[a:b] = needed[c:d] = True
+    days = np.flatnonzero(needed)
     counts = np.zeros(len(signal), dtype=np.int64)
     prepare = partial(prepare_day, signal=signal, returns=returns,
                       stock_valid=stock_valid, encode=encode_day, lag=lag,
@@ -206,10 +209,10 @@ def run_gpu_block(device, fit_model, dates, signal_spec, folder, windows,
 
 def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
              lag, min_cov, winsor, name, valid_metric, refit, output_dir,
-             prepare_workers=4, gpu_devices=None, cache_dir=None, window_batch=1):
+             prepare_workers=4, gpu_devices=None, cache_dir=None):
     """通用滚动训练；多卡可选、单卡不写中间缓存、主进程统一输出。"""
-    if prepare_workers < 1 or window_batch < 1:
-        raise ValueError('prepare_workers / window_batch 必须为正整数')
+    if prepare_workers < 1:
+        raise ValueError('prepare_workers 必须为正整数')
     dates, ticks, signal, returns, stock_valid, names, data_root = load_data(source, data_root)
     windows = list(rolling_windows(len(signal), train_days, valid_days, test_days, lag))
     values = np.full((len(dates), len(ticks)), np.nan, np.float32)
@@ -219,8 +222,7 @@ def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
     if not devices:
         cached = rolling_cache(
             signal, returns, stock_valid, encode_day, train_days, valid_days,
-            test_days, lag, min_cov, winsor, compact=True, prepare_workers=prepare_workers,
-            window_batch=window_batch
+            test_days, lag, min_cov, winsor, compact=True, prepare_workers=prepare_workers
         )
         results = [run_windows(
             fit_model, dates, signal, stock_valid, cached,
@@ -228,20 +230,19 @@ def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
         )]
     else:
         # 每个进程取得连续且互不重叠的测试窗口；只读 mmap 避免跨进程复制 X。
-        starts = np.arange(0, len(windows), window_batch)
-        devices = devices[:len(starts)]
+        devices = devices[:len(windows)]
         if cache_dir is not None:
             Path(cache_dir).mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix='tree_samples_', dir=cache_dir) as folder:
             prepare_shared(folder, signal, returns, stock_valid, windows,
                            lag, min_cov, winsor, prepare_workers)
             spec = (str(signal.filename), signal.dtype.str, signal.shape, signal.offset)
-            blocks = np.array_split(starts, len(devices))
+            blocks = np.array_split(np.arange(len(windows)), len(devices))
             with ProcessPoolExecutor(max_workers=len(devices), mp_context=get_context('spawn'),
                                      max_tasks_per_child=1) as pool:
                 jobs = [pool.submit(
                     run_gpu_block, device, fit_model, dates, spec, folder,
-                    windows[block[0]:block[-1]+window_batch], min_cov, winsor, name, valid_metric, refit
+                    [windows[i] for i in block], min_cov, winsor, name, valid_metric, refit
                 ) for device, block in zip(devices, blocks)]
                 results = [job.result() for job in jobs]
 
