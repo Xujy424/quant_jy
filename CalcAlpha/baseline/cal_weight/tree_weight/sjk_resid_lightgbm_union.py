@@ -166,5 +166,5 @@ if __name__ == '__main__':
         gpu_devices=(0,1,2,3,4,5,6,7),
         #cache_dir='/dev/shm',
         params=dict(device_type='cuda',gpu_device_id=0,n_jobs=9),
-        param_grid=[dict(num_leaves=512,min_child_samples=500,learning_rate=.05,n_estimators=500)]
+        param_grid=[dict(num_leaves=63,min_child_samples=50,learning_rate=.05,n_estimators=500)]
     )

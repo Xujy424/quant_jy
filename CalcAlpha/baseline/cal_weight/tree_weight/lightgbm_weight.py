@@ -353,6 +353,6 @@ if __name__ == '__main__':
                 n_estimators=500
             )
             for k in (256,512,1024)
-            for n in (300,500,100)
+            for n in (300,500,1000)
         ]
     )
