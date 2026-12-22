@@ -5,6 +5,7 @@ from multiprocessing import get_context
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from functools import partial
+from contextlib import nullcontext
 import os
 import numpy as np
 
@@ -27,6 +28,20 @@ def collect_samples(cache, days):
         (counts.mean() / counts).astype(np.float32), counts
     )
     return list(xs), y, counts, weight
+
+
+def collect_window(cache, a, b):
+    """连续 mmap 窗口：原始 X 按日视图、标签连续切片，日权重口径不变。"""
+    if not isinstance(cache, SharedSamples):
+        return collect_samples(cache, range(a, b))
+    ptr = cache.ptr[a:b+1]
+    counts = np.diff(ptr)
+    xs = [cache.x[i:j] for i, j in zip(ptr[:-1], ptr[1:]) if i < j]
+    counts = counts[counts > 0]
+    if not counts.size:
+        raise ValueError('窗口没有有效训练样本')
+    weight = np.repeat((counts.mean()/counts).astype(np.float32), counts)
+    return xs, cache.y[ptr[0]:ptr[-1]], counts, weight
 
 
 def label_stats(counts, y):
@@ -96,7 +111,7 @@ def predict_test(predict, gain, signal, stock_valid, ts, te, min_cov, winsor):
 
 
 def run_windows(fit_model, dates, signal, stock_valid, windows,
-                start, stop, min_cov, winsor, name, valid_metric, refit):
+                start, stop, min_cov, winsor, name, valid_metric, refit, predict_window=None):
     """同一执行链路：单卡滚动缓存或多卡共享缓存。"""
     values = np.full((stop-start, signal.shape[2]), np.nan, np.float32)
     importance, records = {}, []
@@ -115,8 +130,10 @@ def run_windows(fit_model, dates, signal, stock_valid, windows,
         fit_seconds = perf_counter()-mark
         mark = perf_counter()
         importance[dates[ts]] = gain
-        values[ts-start:te-start] = predict_test(
-            predict, gain, signal, stock_valid, ts, te, min_cov, winsor
+        values[ts-start:te-start] = (
+            predict_test(predict, gain, signal, stock_valid, ts, te, min_cov, winsor)
+            if predict_window is None else
+            predict_window(cache, predict, gain, metrics, signal, stock_valid, ts, te, min_cov, winsor)
         )
         predict_seconds = perf_counter()-mark
         del predict  # 释放上一窗口 Booster，再进入下一轮训练。
@@ -150,6 +167,11 @@ class SharedSamples:
                            shape=(int(self.ptr[-1]), features))
         self.y = np.memmap(folder/'y.bin', mode='r', dtype=np.float32,
                            shape=(int(self.ptr[-1]),))
+        extra = folder/'extra.bin'
+        context = folder/'context.npy'
+        self.extra = (np.memmap(extra, mode='r', dtype=np.float32).reshape(len(self.y), -1)
+                      if extra.exists() and extra.stat().st_size else None)
+        self.context = np.load(context, mmap_mode='r') if context.exists() else None
 
     def __getitem__(self, t):
         a, b = self.ptr[t:t+2]
@@ -157,45 +179,55 @@ class SharedSamples:
 
 
 def prepare_shared(folder, signal, returns, stock_valid, windows,
-                   lag, min_cov, winsor, prepare_workers):
-    """只缓存 Train/Valid 所需日期；分批准备，顺序写盘，内存不随历史增长。"""
+                   lag, min_cov, winsor, prepare_workers, prepare=None, context=None):
+    """默认缓存 X/Y；自定义 prepare 还可附带逐样本验证信息。"""
     folder = Path(folder)
     needed = np.zeros(len(signal), dtype=bool)
     for a, b, c, d, _, _ in windows:
         needed[a:b] = needed[c:d] = True
     days = np.flatnonzero(needed)
     counts = np.zeros(len(signal), dtype=np.int64)
-    prepare = partial(prepare_day, signal=signal, returns=returns,
-                      stock_valid=stock_valid, encode=encode_day, lag=lag,
-                      min_cov=min_cov, winsor=winsor, compact=True)
+    custom = prepare is not None
+    if not custom:
+        prepare = partial(prepare_day, signal=signal, returns=returns,
+                          stock_valid=stock_valid, encode=encode_day, lag=lag,
+                          min_cov=min_cov, winsor=winsor, compact=True)
     mark = perf_counter()
     print(f'shared_prepare: {len(days)} days, '
-          f'cache upper bound={len(days)*signal.shape[2]*(signal.shape[1]+1)*4/2**30:.2f}GiB',
+          f'X/Y cache upper bound={len(days)*signal.shape[2]*(signal.shape[1]+1)*4/2**30:.2f}GiB',
           flush=True)
     batch = 2*prepare_workers
     with ThreadPoolExecutor(max_workers=prepare_workers) as pool, \
-            (folder/'x.bin').open('wb') as xf, (folder/'y.bin').open('wb') as yf:
+            (folder/'x.bin').open('wb') as xf, (folder/'y.bin').open('wb') as yf, \
+            ((folder/'extra.bin').open('wb') if custom else nullcontext(None)) as ef:
         for i in range(0, len(days), batch):
             for t, sample in pool.map(prepare, days[i:i+batch]):
                 if sample is not None:
-                    x, y = sample
+                    x, y, *extra = sample
                     x.tofile(xf)
                     y.tofile(yf)
+                    if extra:
+                        extra[0].tofile(ef)
                     counts[t] = len(y)
     ptr = np.r_[0, np.cumsum(counts)]
     if not ptr[-1]:
         raise ValueError('没有有效训练样本')
     np.save(folder/'ptr.npy', ptr)
     np.save(folder/'stock_valid.npy', stock_valid)
+    if context is not None:
+        np.save(folder/'context.npy', context)
+    size = sum(p.stat().st_size for p in folder.glob('*.bin'))
     print(f'shared_prepare={perf_counter()-mark:.2f}s, days={len(days)}, '
-          f'cache={ptr[-1]*(signal.shape[1]+1)*4/2**30:.2f}GiB', flush=True)
+          f'cache={size/2**30:.2f}GiB', flush=True)
 
 
 def run_gpu_block(device, fit_model, dates, signal_spec, folder, windows,
-                  min_cov, winsor, name, valid_metric, refit):
-    """独立进程绑定一张物理 GPU；模型后端在 fit 时才初始化 CUDA。"""
-    os.environ['CUDA_DEVICE_ORDER'] = 'PCI_BUS_ID'
-    os.environ['CUDA_VISIBLE_DEVICES'] = str(device)
+                  min_cov, winsor, name, valid_metric, refit, predict_window=None):
+    """独立进程绑定 GPU；单卡直接复用，后端在 fit 时才初始化。"""
+    if device is not None:
+        os.environ['CUDA_DEVICE_ORDER'] = 'PCI_BUS_ID'
+        os.environ['CUDA_VISIBLE_DEVICES'] = str(device)
+        name = f'{name}[GPU {device}]'
     file, dtype, shape, offset = signal_spec
     signal = np.memmap(file, mode='r', dtype=dtype, shape=shape, offset=offset)
     stock_valid = np.load(Path(folder)/'stock_valid.npy', mmap_mode='r')
@@ -203,30 +235,34 @@ def run_gpu_block(device, fit_model, dates, signal_spec, folder, windows,
     return run_windows(
         fit_model, dates, signal, stock_valid, ((*w, cache) for w in windows),
         windows[0][4], windows[-1][5], min_cov, winsor,
-        f'{name}[GPU {device}]', valid_metric, refit
+        name, valid_metric, refit, predict_window
     )
 
 
 def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
              lag, min_cov, winsor, name, valid_metric, refit, output_dir,
-             prepare_workers=4, gpu_devices=None, cache_dir=None):
-    """通用滚动训练；多卡可选、单卡不写中间缓存、主进程统一输出。"""
+             prepare_workers=4, gpu_devices=None, cache_dir=None, *,
+             data=None, history_start=0, prepare=None, context=None, predict_window=None):
+    """通用滚动训练；默认路径不变，自定义数据及预测可复用共享缓存。"""
     if prepare_workers < 1:
         raise ValueError('prepare_workers 必须为正整数')
-    dates, ticks, signal, returns, stock_valid, names, data_root = load_data(source, data_root)
-    windows = list(rolling_windows(len(signal), train_days, valid_days, test_days, lag))
+    dates, ticks, signal, returns, stock_valid, names, data_root = (
+        load_data(source, data_root) if data is None else data
+    )
+    windows = [tuple(history_start+t for t in w) for w in
+               rolling_windows(len(signal)-history_start, train_days, valid_days, test_days, lag)]
     values = np.full((len(dates), len(ticks)), np.nan, np.float32)
     importance, records = {}, []
     devices = tuple(gpu_devices or ())
 
-    if not devices:
+    if not devices and prepare is None and context is None and history_start == 0:
         cached = rolling_cache(
             signal, returns, stock_valid, encode_day, train_days, valid_days,
             test_days, lag, min_cov, winsor, compact=True, prepare_workers=prepare_workers
         )
         results = [run_windows(
             fit_model, dates, signal, stock_valid, cached,
-            windows[0][4], windows[-1][5], min_cov, winsor, name, valid_metric, refit
+            windows[0][4], windows[-1][5], min_cov, winsor, name, valid_metric, refit, predict_window
         )]
     else:
         # 每个进程取得连续且互不重叠的测试窗口；只读 mmap 避免跨进程复制 X。
@@ -235,16 +271,21 @@ def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
             Path(cache_dir).mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix='tree_samples_', dir=cache_dir) as folder:
             prepare_shared(folder, signal, returns, stock_valid, windows,
-                           lag, min_cov, winsor, prepare_workers)
+                           lag, min_cov, winsor, prepare_workers, prepare, context)
             spec = (str(signal.filename), signal.dtype.str, signal.shape, signal.offset)
-            blocks = np.array_split(np.arange(len(windows)), len(devices))
-            with ProcessPoolExecutor(max_workers=len(devices), mp_context=get_context('spawn'),
-                                     max_tasks_per_child=1) as pool:
-                jobs = [pool.submit(
-                    run_gpu_block, device, fit_model, dates, spec, folder,
-                    [windows[i] for i in block], min_cov, winsor, name, valid_metric, refit
-                ) for device, block in zip(devices, blocks)]
-                results = [job.result() for job in jobs]
+            if not devices:
+                results = [run_gpu_block(None, fit_model, dates, spec, folder, windows,
+                           min_cov, winsor, name, valid_metric, refit, predict_window)]
+            else:
+                blocks = np.array_split(np.arange(len(windows)), len(devices))
+                with ProcessPoolExecutor(max_workers=len(devices), mp_context=get_context('spawn'),
+                                         max_tasks_per_child=1) as pool:
+                    jobs = [pool.submit(
+                        run_gpu_block, device, fit_model, dates, spec, folder,
+                        [windows[i] for i in block], min_cov, winsor, name, valid_metric, refit,
+                        predict_window
+                    ) for device, block in zip(devices, blocks)]
+                    results = [job.result() for job in jobs]
 
     for start, block, gains, rows in results:
         values[start:start+len(block)] = block

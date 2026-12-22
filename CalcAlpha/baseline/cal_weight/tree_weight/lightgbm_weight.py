@@ -16,6 +16,7 @@ if not __package__:
 
 from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
     collect_samples,
+    collect_window,
     label_stats,
     daily_metrics,
     run_tree,
@@ -66,7 +67,7 @@ def feval(pred, _, stats, metric):
 
 
 def fit_candidates(items, train_set, valid_set, stats, valid_metric,
-                   early_stopping_rounds, refit):
+                   early_stopping_rounds, refit, evaluate_fn=None):
     """同一分箱的一组模型；只保留最优结果，避免逐个序列化。"""
     import lightgbm as lgb
 
@@ -75,7 +76,8 @@ def fit_candidates(items, train_set, valid_set, stats, valid_metric,
     def evaluate(pred, data):
         nonlocal eval_seconds
         mark = perf_counter()
-        result = feval(pred, data, stats, valid_metric)
+        result = (feval(pred, data, stats, valid_metric) if evaluate_fn is None
+                  else evaluate_fn(pred, data))
         eval_seconds += perf_counter()-mark
         return result
 
@@ -162,21 +164,28 @@ def print_tree_stats(model, rounds):
 
 def fit_model(cache, a, b, c, d, candidates, refit,
               valid_metric, early_stopping_rounds, executor=None, candidate_workers=1,
-              tree_stats=False):
+              tree_stats=False, *, evaluate_fn=None, skip_final=None, groups=None):
+    """默认评价路径不变；自定义评价共用训练、分箱和 Refit。"""
     import lightgbm as lgb
 
     mark = perf_counter()
-    train = collect_samples(cache, range(a, b))
-    valid = collect_samples(cache, range(c, d))
-    stats = label_stats(valid[2], valid[1])
+    if evaluate_fn is None:
+        train = collect_samples(cache, range(a, b))
+        valid = collect_samples(cache, range(c, d))
+        stats = label_stats(valid[2], valid[1])
+    else:
+        train = collect_window(cache, a, b)
+        valid = collect_window(cache, c, d)
+        stats = None
     print(f'  collect={perf_counter()-mark:.2f}s', flush=True)
 
     # 相同分箱参数即使在网格中不相邻，也只构建一次 Dataset。
-    groups = {}
-    for i, candidate in enumerate(candidates):
-        cfg, rounds = model_config(candidate)
-        signature = repr(sorted(lgb.Dataset(None, params=cfg).get_params().items()))
-        groups.setdefault(signature, []).append((i, candidate, cfg, rounds))
+    groups = {} if groups is None else groups
+    if not groups:
+        for i, candidate in enumerate(candidates):
+            cfg, rounds = model_config(candidate)
+            signature = repr(sorted(lgb.Dataset(None, params=cfg).get_params().items()))
+            groups.setdefault(signature, []).append((i, candidate, cfg, rounds))
 
     best = None
     for items in groups.values():
@@ -185,7 +194,7 @@ def fit_model(cache, a, b, c, d, candidates, refit,
         train_set = build_dataset(train, cfg)
         valid_set = build_dataset(valid, cfg, reference=train_set)
         print(f'  binning={perf_counter()-mark:.2f}s', flush=True)
-        if executor is not None and len(items) > 1:
+        if executor is not None and len(items) > 1 and evaluate_fn is None:
             # 各进程独立 Booster，避免 OpenMP fork 死锁及 Dataset 并发修改。
             # 每个进程一批候选，分箱文件只加载一次；临时文件随当前组释放。
             with TemporaryDirectory(prefix='lgbm_bins_') as folder:
@@ -203,7 +212,7 @@ def fit_model(cache, a, b, c, d, candidates, refit,
                 results = [job.result() for job in jobs]
         else:
             results = [fit_candidates(items, train_set, valid_set, stats,
-                         valid_metric, early_stopping_rounds, refit)]
+                         valid_metric, early_stopping_rounds, refit, evaluate_fn)]
             del train_set, valid_set
         for result in results:
             if result is not None and (best is None or result[:2] > best[:2]):
@@ -212,6 +221,9 @@ def fit_model(cache, a, b, c, d, candidates, refit,
     if best is None:
         raise RuntimeError('没有有效的 LightGBM 验证结果')
     _, _, chosen, cfg, rounds, metrics, model = best
+    tuned = tuned_params(candidates, chosen)
+    if skip_final is not None and skip_final(metrics):
+        return None, np.zeros(train[0][0].shape[1]), chosen, rounds, metrics, tuned
     del train, valid, best
     if refit:
         mark = perf_counter()
@@ -233,7 +245,7 @@ def fit_model(cache, a, b, c, d, candidates, refit,
 
     gain = model.feature_importance(importance_type='gain', iteration=rounds)
     predict = partial(model.predict, num_threads=cfg['num_threads'], num_iteration=rounds)
-    return predict, gain, chosen, rounds, metrics, tuned_params(candidates, chosen)
+    return predict, gain, chosen, rounds, metrics, tuned
 
 
 def calculate_weight(
@@ -321,7 +333,7 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
         candidate_workers=1,
-        name='sjk_lightgbm',  # 保留当前输出名称
+        name='sjk_lightgbm_cache',  # 保留当前输出名称
         # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
         gpu_devices=(0,1,2,3,4,5,6,7),
         # cache_dir='/path/to/local_ssd',
