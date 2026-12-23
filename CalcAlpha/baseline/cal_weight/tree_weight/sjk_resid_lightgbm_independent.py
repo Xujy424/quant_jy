@@ -105,9 +105,9 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_DEVICE_ORDER','PCI_BUS_ID')
     os.environ.setdefault('CUDA_VISIBLE_DEVICES','4')
     calculate_weight(
-        gpu_devices=(4,5,6,7),
-        cache_dir='/dev/shm',
+        gpu_devices=(0,1,2,3,4,5,6,7),
+        #cache_dir='/dev/shm',
         valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
-        params=dict(objective='ccc', device_type='cuda',gpu_device_id=0,n_jobs=8),
-        param_grid=[dict(num_leaves=63,min_child_samples=1000,learning_rate=.05,n_estimators=1000)]
+        params=dict(objective='mse', device_type='cuda',gpu_device_id=0,n_jobs=12),
+        param_grid=[dict(num_leaves=63,min_child_samples=500,learning_rate=.05,n_estimators=1000)]
     )
