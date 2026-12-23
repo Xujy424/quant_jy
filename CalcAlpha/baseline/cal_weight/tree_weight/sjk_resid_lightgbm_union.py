@@ -14,7 +14,9 @@ from CalcAlpha.baseline.cal_weight.backbone import load_data, process_features
 from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
     label_stats, daily_metrics, predict_test, run_tree
 )
-from CalcAlpha.baseline.cal_weight.tree_weight.lightgbm_weight import fit_model, objective_candidates, metric_results
+from CalcAlpha.baseline.cal_weight.tree_weight.lightgbm_weight import (
+    fit_model, objective_candidates, metric_results, ic_from_moments, feval
+)
 
 
 def load_alpha(dates, ticks, data_root, base_name):
@@ -71,7 +73,9 @@ def fusion_eval(p, stats, lambdas, metric):
             ccc=np.clip(np.divide(2*cov,c,out=np.zeros_like(cov),where=c>1e-12),-1,1).mean(axis=0),
             ic=np.clip(np.divide(cov,i,out=np.zeros_like(cov),where=i>1e-12),-1,1).mean(axis=0),
             pred_std=sd.mean(axis=0))
-        if metric == 'mse':
+        if metric == 'ic':
+            scores['ic'] = np.clip(ic_from_moments(cov, v, vy), -1., 1.).mean(axis=0)
+        elif metric == 'mse':
             # E[(p+lambda*r-y)^2] = Var(pred)+Var(y)+(mean_pred-mean_y)^2-2Cov(pred,y)
             scores['mse'] = np.maximum(c-2*cov, 0.).mean(axis=0)
         elif metric == 'mae':
@@ -84,14 +88,15 @@ def fusion_eval(p, stats, lambdas, metric):
 
 
 def fit_residual(cache, a, b, c, d, candidates, lambdas, metric, early_stop, refit, groups):
-    """融合评价；CCC 训练固定以 p+r 为目标，lambda 仍由验证集选择。"""
+    """融合评价；CCC/IC 训练固定以 p+r 为目标，lambda 仍由验证集选择。"""
     counts = np.diff(cache.ptr[c:d+1])
     counts = counts[counts > 0]
     if not counts.size:
         raise ValueError('验证窗口没有有效残差样本')
     p, y = cache.extra[cache.ptr[c]:cache.ptr[d]].T
     stats = label_stats(counts, y)
-    linear = daily_metrics(p, stats)
+    linear = ({k:v for k,v,_ in feval(p, None, stats, metric)}
+              if metric == 'ic' else daily_metrics(p, stats))
     predict, gain, chosen, rounds, scores, tuned = fit_model(
         cache, a, b, c, d, candidates, refit, metric, early_stop,
         evaluate_fn=fusion_eval(p, stats, lambdas, metric),
@@ -121,7 +126,9 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                      min_N_coverage=.1,winsor=(.01,.99),fusion=1.,fusion_grid=None,
                      valid_metric=None,refit=True,early_stopping_rounds=20,
                      params=None,param_grid=None,gpu_devices=None,prepare_workers=8,
-                     cache_dir=None,name=None,output_dir='.'):
+                     cache_dir=None,name='sjk_resid_lightgbm_union',output_dir='.'):
+    if name == base_name:
+        raise ValueError('输出名称不能覆盖原线性 Alpha')
     lambdas = tuple(sorted(set((fusion,) if fusion_grid is None else fusion_grid)))
     if not lambdas or any(not np.isfinite(v) or v<0 for v in lambdas):
         raise ValueError('融合系数必须为非负有限值')
@@ -138,11 +145,7 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                min_split_gain=0,learning_rate=.05,n_estimators=1000,
                feature_fraction=1.,bagging_fraction=1.,bagging_freq=0,max_bin=63,
                reg_lambda=1.,n_jobs=8,random_state=0,verbosity=-1)
-    candidates, suffix = objective_candidates(cfg,params,param_grid,[{}],valid_metric)
-    valid_metric = suffix
-    name = f'sjk_resid_lightgbm_{suffix}' if name is None else name
-    if name == base_name:
-        raise ValueError('输出名称不能覆盖原线性 Alpha')
+    candidates, valid_metric = objective_candidates(cfg,params,param_grid,[{}],valid_metric)
     devices = tuple(str(dev) for dev in (gpu_devices or ()))
     if devices:
         if len(set(devices))!=len(devices) or any(
@@ -170,6 +173,6 @@ if __name__ == '__main__':
         gpu_devices=(0,1,2,3,4,5,6,7),
         #cache_dir='/dev/shm',
         valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
-        params=dict(objective='ccc', device_type='cuda',gpu_device_id=0,n_jobs=12),
-        param_grid=[dict(num_leaves=512,min_child_samples=500,learning_rate=.05,n_estimators=500)]
+        params=dict(objective='ccc', device_type='cuda',gpu_device_id=0,n_jobs=9),  # ccc / ic / mse / mae
+        param_grid=[dict(num_leaves=63,min_child_samples=50,learning_rate=.05,n_estimators=500)]
     )
