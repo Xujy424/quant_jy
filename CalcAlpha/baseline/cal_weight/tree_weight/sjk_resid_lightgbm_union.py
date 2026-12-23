@@ -168,6 +168,6 @@ if __name__ == '__main__':
         gpu_devices=(0,1,2,3,4,5,6,7),
         #cache_dir='/dev/shm',
         valid_metric='ccc',      # 验证、选参和早停指标
-        params=dict(objective='ccc', device_type='cuda',gpu_device_id=0,n_jobs=9),
+        params=dict(objective='ccc', device_type='cuda',gpu_device_id=0,n_jobs=12),
         param_grid=[dict(num_leaves=63,min_child_samples=50,learning_rate=.05,n_estimators=500)]
     )
