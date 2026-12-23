@@ -171,8 +171,8 @@ if __name__ == '__main__':
         fusion=1.,
         fusion_grid=(0.,.25,.5,.75,1.,1.25,1.5,1.75,2.),
         gpu_devices=(0,1,2,3,4,5,6,7),
-        #cache_dir='/dev/shm',
+        cache_dir='/dev/shm',
         valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
-        params=dict(objective='ccc', device_type='cuda',gpu_device_id=0,n_jobs=9),  # ccc / ic / mse / mae
-        param_grid=[dict(num_leaves=63,min_child_samples=50,learning_rate=.05,n_estimators=500)]
+        params=dict(objective='ic', device_type='cuda',gpu_device_id=0,n_jobs=12),  # ccc / ic / mse / mae
+        param_grid=[dict(num_leaves=512,min_child_samples=500,learning_rate=.05,n_estimators=500)]
     )

@@ -464,7 +464,7 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
         candidate_workers=1,
-        name='sjk_lightgbm_cache',  # 原入口输出名称
+        name='sjk_lightgbm',  # 原入口输出名称
         valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
         # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
         gpu_devices=(0,1,2,3,4,5,6,7),
@@ -483,9 +483,9 @@ if __name__ == '__main__':
                 min_child_samples=n,
                 min_split_gain=0,
                 learning_rate=0.05,
-                n_estimators=500
+                n_estimators=1000
             )
-            for k in (256,512,1024)
-            for n in (300,500,1000)
+            for k in (32,64,128,256,512)
+            for n in (50,100,300,500,1000)
         ]
     )
