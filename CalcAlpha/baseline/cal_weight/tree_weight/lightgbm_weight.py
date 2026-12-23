@@ -429,7 +429,8 @@ if __name__ == '__main__':
             device_type='cuda',
             gpu_device_id=0,
             feature_fraction=1,
-            bagging_fraction=1
+            bagging_fraction=1,
+            n_jobs=12
         ),
         param_grid=[
             dict(
