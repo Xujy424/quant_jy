@@ -12,9 +12,9 @@ if not __package__:
 from CalcAlpha.baseline.data_utils import AxisLoader, load_binary
 from CalcAlpha.baseline.cal_weight.backbone import load_data, process_features
 from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
-    label_stats, daily_metrics, predict_test, model_candidates, run_tree
+    label_stats, daily_metrics, predict_test, run_tree
 )
-from CalcAlpha.baseline.cal_weight.tree_weight.lightgbm_weight import fit_model
+from CalcAlpha.baseline.cal_weight.tree_weight.lightgbm_weight import fit_model, objective_candidates
 
 
 def load_alpha(dates, ticks, data_root, base_name):
@@ -116,9 +116,7 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                      min_N_coverage=.1,winsor=(.01,.99),fusion=1.,fusion_grid=None,
                      valid_metric='ccc',refit=True,early_stopping_rounds=20,
                      params=None,param_grid=None,gpu_devices=None,prepare_workers=8,
-                     cache_dir=None,name='sjk_resid_lightgbm_ccc',output_dir='.'):
-    if name == base_name:
-        raise ValueError('输出名称不能覆盖原线性 Alpha')
+                     cache_dir=None,name=None,output_dir='.'):
     if valid_metric not in ('ccc','ic'):
         raise ValueError('valid_metric 必须为 ccc 或 ic')
     lambdas = tuple(sorted(set((fusion,) if fusion_grid is None else fusion_grid)))
@@ -137,9 +135,12 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                min_split_gain=0,learning_rate=.05,n_estimators=1000,
                feature_fraction=1.,bagging_fraction=1.,bagging_freq=0,max_bin=63,
                reg_lambda=1.,n_jobs=8,random_state=0,verbosity=-1)
-    candidates = model_candidates(cfg,params,param_grid,[{}])
-    if any(c.get('objective') not in ('regression', 'ccc') for c in candidates):
-        raise ValueError('请使用 ccc 或 regression 目标')
+    candidates, suffix = objective_candidates(cfg,params,param_grid,[{}])
+    if any(c['objective'] not in ('ccc', 'regression', 'regression_l1') for c in candidates):
+        raise ValueError('objective 必须为 ccc、mse 或 mae')
+    name = f'sjk_resid_lightgbm_{suffix}' if name is None else name
+    if name == base_name:
+        raise ValueError('输出名称不能覆盖原线性 Alpha')
     devices = tuple(str(dev) for dev in (gpu_devices or ()))
     if devices:
         if len(set(devices))!=len(devices) or any(
@@ -166,6 +167,7 @@ if __name__ == '__main__':
         fusion_grid=(0.,.25,.5,.75,1.,1.25,1.5,1.75,2.),
         gpu_devices=(0,1,2,3,4,5,6,7),
         #cache_dir='/dev/shm',
-        params=dict(device_type='cuda',gpu_device_id=0,n_jobs=9),
+        valid_metric='ccc',      # 验证、选参和早停指标
+        params=dict(objective='ccc', device_type='cuda',gpu_device_id=0,n_jobs=9),
         param_grid=[dict(num_leaves=63,min_child_samples=50,learning_rate=.05,n_estimators=500)]
     )

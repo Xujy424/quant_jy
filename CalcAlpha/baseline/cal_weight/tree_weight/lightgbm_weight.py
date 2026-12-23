@@ -1,4 +1,4 @@
-"""滚动 LightGBM：每日等权 CCC/MSE，窗口内共享分箱，可选早停。"""
+"""滚动 LightGBM：每日等权 CCC/MSE/MAE，窗口内共享分箱，可选早停。"""
 import os
 from pathlib import Path
 from itertools import chain
@@ -23,6 +23,18 @@ from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
     model_candidates,
     tuned_params
 )
+
+
+def objective_candidates(base, params, param_grid, default_grid):
+    """统一训练目标别名；输出名称与实际目标一致。"""
+    candidates = model_candidates(base, params, param_grid, default_grid)
+    aliases = {'mse': 'regression', 'mae': 'regression_l1'}
+    for candidate in candidates:
+        objective = candidate['objective']
+        candidate['objective'] = aliases.get(objective, objective)
+    objectives = {candidate['objective'] for candidate in candidates}
+    suffix = next(iter(objectives)) if len(objectives) == 1 else 'mixed'
+    return candidates, {'regression': 'mse', 'regression_l1': 'mae'}.get(suffix, suffix)
 
 
 def model_config(candidate):
@@ -302,7 +314,7 @@ def calculate_weight(
         lag=1, min_N_coverage=.1, winsor=(.01, .99),
         params=None, param_grid=None,
         refit=True,
-        name='sjk_lightgbm_ccc',
+        name=None,
         valid_metric='ccc',
         early_stopping_rounds=10,
         output_dir='.', prepare_workers=4, candidate_workers=1,
@@ -310,7 +322,7 @@ def calculate_weight(
     ):
 
     base = dict(
-        objective='ccc',          # 'regression' 保留原 MSE 训练
+        objective='ccc',          # 'ccc' / 'mse' / 'mae'
 
         # Boosting
         n_estimators=300,        # 最大迭代轮数，多少棵树
@@ -340,12 +352,14 @@ def calculate_weight(
         verbosity=-1
     )
 
-    candidates = model_candidates(
+    candidates, suffix = objective_candidates(
         base,
         params,
         param_grid,
         [dict(num_leaves=k) for k in (31, 50, 72)]
     )
+
+    name = f'sjk_lightgbm_{suffix}' if name is None else name
 
     # 多 GPU 使用物理卡号隔离进程，进程内统一为逻辑设备 0。
     if gpu_devices is not None:
@@ -381,12 +395,13 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
         candidate_workers=1,
-        name='sjk_lightgbm',  # 独立输出，不覆盖原 MSE 因子
+        valid_metric='ccc',      # 验证、选参和早停指标
         # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
         gpu_devices=(0,1,2,3,4,5,6,7),
         # cache_dir='/path/to/local_ssd',
         early_stopping_rounds=20,
         params=dict(
+            objective='ccc',     # 训练损失：'ccc' / 'mse' / 'mae'
             device_type='cuda',
             gpu_device_id=0,
             feature_fraction=1,

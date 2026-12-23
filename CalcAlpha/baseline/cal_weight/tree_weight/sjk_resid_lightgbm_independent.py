@@ -12,9 +12,9 @@ if not __package__:
 from CalcAlpha.baseline.data_utils import AxisLoader, load_binary
 from CalcAlpha.baseline.cal_weight.backbone import load_data, process_features
 from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
-    predict_test, model_candidates, run_tree
+    predict_test, run_tree
 )
-from CalcAlpha.baseline.cal_weight.tree_weight.lightgbm_weight import fit_model
+from CalcAlpha.baseline.cal_weight.tree_weight.lightgbm_weight import fit_model, objective_candidates
 
 
 def load_alpha(dates, ticks, data_root, base_name):
@@ -63,9 +63,7 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                      min_N_coverage=.1,winsor=(.01,.99),
                      valid_metric='ccc',refit=True,early_stopping_rounds=20,
                      params=None,param_grid=None,gpu_devices=None,prepare_workers=8,
-                     cache_dir=None,name='sjk_resid_lightgbm_independent_ccc',output_dir='.'):
-    if name == base_name:
-        raise ValueError('输出名称不能覆盖原线性 Alpha')
+                     cache_dir=None,name=None,output_dir='.'):
     if valid_metric not in ('ccc','ic'):
         raise ValueError('valid_metric 必须为 ccc 或 ic')
     data = load_data(source, data_root)
@@ -81,9 +79,12 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                min_split_gain=0,learning_rate=.05,n_estimators=1000,
                feature_fraction=1.,bagging_fraction=1.,bagging_freq=0,max_bin=63,
                reg_lambda=1.,n_jobs=8,random_state=0,verbosity=-1)
-    candidates = model_candidates(cfg,params,param_grid,[{}])
-    if any(c.get('objective') not in ('regression', 'ccc') for c in candidates):
-        raise ValueError('请使用 ccc 或 regression 目标')
+    candidates, suffix = objective_candidates(cfg,params,param_grid,[{}])
+    if any(c['objective'] not in ('ccc', 'regression', 'regression_l1') for c in candidates):
+        raise ValueError('objective 必须为 ccc、mse 或 mae')
+    name = f'sjk_resid_lightgbm_independent_{suffix}' if name is None else name
+    if name == base_name:
+        raise ValueError('输出名称不能覆盖原线性 Alpha')
     devices = tuple(str(dev) for dev in (gpu_devices or ()))
     if devices:
         if len(set(devices))!=len(devices) or any(
@@ -92,7 +93,7 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
         candidates = [dict(c,gpu_device_id=0) for c in candidates]
     prepare = partial(prepare_day, signal=signal, returns=returns, stock_valid=stock_valid,
                       alpha=alpha, lag=lag, min_cov=min_N_coverage, winsor=winsor)
-    # 直接调用公共 LightGBM：CCC 训练残差，CCC/IC 选参及早停。
+    # 公共 LightGBM 按 objective 训练残差，按 valid_metric 选参及早停。
     fit = partial(fit_model, candidates=candidates, valid_metric=valid_metric,
                   early_stopping_rounds=early_stopping_rounds, refit=refit, groups={})
     return run_tree(
@@ -109,6 +110,7 @@ if __name__ == '__main__':
     calculate_weight(
         gpu_devices=(4,5,6,7),
         cache_dir='/dev/shm',
-        params=dict(device_type='cuda',gpu_device_id=0,n_jobs=8),
+        valid_metric='ccc',      # 验证、选参和早停指标
+        params=dict(objective='ccc', device_type='cuda',gpu_device_id=0,n_jobs=8),
         param_grid=[dict(num_leaves=63,min_child_samples=1000,learning_rate=.05,n_estimators=1000)]
     )
