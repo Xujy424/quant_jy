@@ -14,7 +14,7 @@ from CalcAlpha.baseline.cal_weight.backbone import load_data, process_features
 from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
     label_stats, daily_metrics, predict_test, run_tree
 )
-from CalcAlpha.baseline.cal_weight.tree_weight.lightgbm_weight import fit_model, objective_candidates
+from CalcAlpha.baseline.cal_weight.tree_weight.lightgbm_weight import fit_model, objective_candidates, metric_results
 
 
 def load_alpha(dates, ticks, data_root, base_name):
@@ -49,7 +49,7 @@ def prepare_day(t, signal, returns, stock_valid, alpha, lag, min_cov, winsor):
 
 
 def fusion_eval(p, stats, lambdas, metric):
-    """一次统计逐日矩，同时比较多个 lambda，不重复训练树。"""
+    """同训练损失评价融合系数；CCC/MSE 利用逐日矩，MAE 逐系数计算。"""
     starts, counts, y, my, vy, sy = stats
     p = np.asarray(p, dtype=np.float64)
     lam = np.asarray(lambdas, dtype=np.float64)[None,:]
@@ -58,7 +58,6 @@ def fusion_eval(p, stats, lambdas, metric):
         return np.add.reduceat(x, starts)[:,None]/counts[:,None]
     mp, pp, py = mean(p), mean(p*p), mean(p*y)
     my, vy, sy = my[:,None], vy[:,None], sy[:,None]
-    order = (metric, 'ic' if metric == 'ccc' else 'ccc')
     def evaluate(r, _):
         r = np.asarray(r, dtype=np.float64)
         if not np.isfinite(r).all():
@@ -72,9 +71,15 @@ def fusion_eval(p, stats, lambdas, metric):
             ccc=np.clip(np.divide(2*cov,c,out=np.zeros_like(cov),where=c>1e-12),-1,1).mean(axis=0),
             ic=np.clip(np.divide(cov,i,out=np.zeros_like(cov),where=i>1e-12),-1,1).mean(axis=0),
             pred_std=sd.mean(axis=0))
-        j = int(np.argmax(scores[metric]))
-        return [(k,float(scores[k][j]),True) for k in order]+[
-            ('pred_std',float(scores['pred_std'][j]),False), ('fusion_lambda',float(lam[0,j]),False)]
+        if metric == 'mse':
+            # E[(p+lambda*r-y)^2] = Var(pred)+Var(y)+(mean_pred-mean_y)^2-2Cov(pred,y)
+            scores['mse'] = np.maximum(c-2*cov, 0.).mean(axis=0)
+        elif metric == 'mae':
+            # 逐个 lambda 计算，避免创建样本数 × lambda 数的大矩阵。
+            scores['mae'] = np.array([mean(np.abs(p+v*r-y)).mean() for v in lam.ravel()])
+        j = int(np.argmin(scores[metric]) if metric in ('mse', 'mae') else np.argmax(scores[metric]))
+        return metric_results({k: v[j] for k, v in scores.items()}, metric) + [
+            ('fusion_lambda',float(lam[0,j]),False)]
     return evaluate
 
 
@@ -114,11 +119,9 @@ def predict_fused(cache, predict, gain, scores, signal, stock_valid, ts, te, min
 def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                      train_days=504,valid_days=42,test_days=21,lag=1,
                      min_N_coverage=.1,winsor=(.01,.99),fusion=1.,fusion_grid=None,
-                     valid_metric='ccc',refit=True,early_stopping_rounds=20,
+                     valid_metric=None,refit=True,early_stopping_rounds=20,
                      params=None,param_grid=None,gpu_devices=None,prepare_workers=8,
                      cache_dir=None,name=None,output_dir='.'):
-    if valid_metric not in ('ccc','ic'):
-        raise ValueError('valid_metric 必须为 ccc 或 ic')
     lambdas = tuple(sorted(set((fusion,) if fusion_grid is None else fusion_grid)))
     if not lambdas or any(not np.isfinite(v) or v<0 for v in lambdas):
         raise ValueError('融合系数必须为非负有限值')
@@ -135,9 +138,8 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                min_split_gain=0,learning_rate=.05,n_estimators=1000,
                feature_fraction=1.,bagging_fraction=1.,bagging_freq=0,max_bin=63,
                reg_lambda=1.,n_jobs=8,random_state=0,verbosity=-1)
-    candidates, suffix = objective_candidates(cfg,params,param_grid,[{}])
-    if any(c['objective'] not in ('ccc', 'regression', 'regression_l1') for c in candidates):
-        raise ValueError('objective 必须为 ccc、mse 或 mae')
+    candidates, suffix = objective_candidates(cfg,params,param_grid,[{}],valid_metric)
+    valid_metric = suffix
     name = f'sjk_resid_lightgbm_{suffix}' if name is None else name
     if name == base_name:
         raise ValueError('输出名称不能覆盖原线性 Alpha')
@@ -167,7 +169,7 @@ if __name__ == '__main__':
         fusion_grid=(0.,.25,.5,.75,1.,1.25,1.5,1.75,2.),
         gpu_devices=(0,1,2,3,4,5,6,7),
         #cache_dir='/dev/shm',
-        valid_metric='ccc',      # 验证、选参和早停指标
+        valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
         params=dict(objective='ccc', device_type='cuda',gpu_device_id=0,n_jobs=9),
         param_grid=[dict(num_leaves=63,min_child_samples=50,learning_rate=.05,n_estimators=500)]
     )

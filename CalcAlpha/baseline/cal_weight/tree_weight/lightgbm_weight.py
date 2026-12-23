@@ -25,7 +25,7 @@ from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
 )
 
 
-def objective_candidates(base, params, param_grid, default_grid):
+def objective_candidates(base, params, param_grid, default_grid, valid_metric=None):
     """统一训练目标别名；输出名称与实际目标一致。"""
     candidates = model_candidates(base, params, param_grid, default_grid)
     aliases = {'mse': 'regression', 'mae': 'regression_l1'}
@@ -33,8 +33,15 @@ def objective_candidates(base, params, param_grid, default_grid):
         objective = candidate['objective']
         candidate['objective'] = aliases.get(objective, objective)
     objectives = {candidate['objective'] for candidate in candidates}
-    suffix = next(iter(objectives)) if len(objectives) == 1 else 'mixed'
-    return candidates, {'regression': 'mse', 'regression_l1': 'mae'}.get(suffix, suffix)
+    if len(objectives) != 1:
+        raise ValueError('同一次参数搜索应使用同一种训练损失')
+    objective = next(iter(objectives))
+    metric = {'ccc': 'ccc', 'regression': 'mse', 'regression_l1': 'mae'}.get(objective)
+    if metric is None:
+        raise ValueError('objective 必须为 ccc、mse 或 mae')
+    if valid_metric is not None and valid_metric != metric:
+        raise ValueError(f'valid_metric 应与 objective 一致：{metric}')
+    return candidates, metric
 
 
 def model_config(candidate):
@@ -71,14 +78,24 @@ def build_dataset(samples, cfg, reference=None):
     ).construct()
 
 
-def feval(pred, _, stats, metric):
-    """LightGBM 评价接口，首个指标用于早停。"""
-    scores = daily_metrics(pred, stats)
-    order = (metric, 'ic' if metric == 'ccc' else 'ccc')
+def metric_results(scores, metric):
+    """首个指标用于早停；MSE/MAE 越小越好，CCC/IC 越大越好。"""
+    order = (metric, *(k for k in ('ccc', 'ic') if k != metric), 'pred_std')
+    return [(k, float(scores[k]), k in ('ccc', 'ic')) for k in order]
 
-    return [(k, float(scores[k]), True) for k in order] + [
-        ('pred_std', float(scores['pred_std']), False)
-    ]
+
+def feval(pred, _, stats, metric):
+    """验证损失与训练目标一致，同时保留日均 CCC/IC 监控。"""
+    scores = daily_metrics(pred, stats)
+    if metric in ('mse', 'mae'):
+        starts, counts, y = stats[:3]
+        error = np.asarray(pred, dtype=np.float64) - y
+        if metric == 'mse':
+            np.square(error, out=error)
+        else:
+            np.abs(error, out=error)
+        scores[metric] = (np.add.reduceat(error, starts) / counts).mean()
+    return metric_results(scores, metric)
 
 
 def ccc_objective(counts, y, extra=None):
@@ -153,6 +170,8 @@ def fit_candidates(items, train_set, valid_set, stats, valid_metric,
               f'feval={eval_seconds:.2f}s', flush=True)
         model.free_dataset()
         score = metrics[valid_metric]
+        if valid_metric in ('mse', 'mae'):
+            score = -score
         if np.isfinite(score) and (best is None or (score, -i) > best[:2]):
             rounds = model.best_iteration if model.best_iteration > 0 else rounds
             best = (score, -i, candidate, cfg, rounds, metrics,
@@ -276,6 +295,9 @@ def fit_model(cache, a, b, c, d, candidates, refit,
         raise RuntimeError('没有有效的 LightGBM 验证结果')
     _, _, chosen, cfg, rounds, metrics, model = best
     tuned = tuned_params(candidates, chosen)
+    loss = 1. - metrics['ccc'] if valid_metric == 'ccc' else metrics[valid_metric]
+    chosen = dict(chosen, validation_loss=float(loss))
+    tuned = dict(tuned, validation_loss=float(loss))
     if skip_final is not None and skip_final(metrics):
         return None, np.zeros(train[0][0].shape[1]), chosen, rounds, metrics, tuned
     del train, valid, best
@@ -315,7 +337,7 @@ def calculate_weight(
         params=None, param_grid=None,
         refit=True,
         name=None,
-        valid_metric='ccc',
+        valid_metric=None,
         early_stopping_rounds=10,
         output_dir='.', prepare_workers=4, candidate_workers=1,
         gpu_devices=None, cache_dir=None, tree_stats=False
@@ -356,8 +378,10 @@ def calculate_weight(
         base,
         params,
         param_grid,
-        [dict(num_leaves=k) for k in (31, 50, 72)]
+        [dict(num_leaves=k) for k in (31, 50, 72)],
+        valid_metric
     )
+    valid_metric = suffix
 
     name = f'sjk_lightgbm_{suffix}' if name is None else name
 
@@ -395,7 +419,7 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
         candidate_workers=1,
-        valid_metric='ccc',      # 验证、选参和早停指标
+        valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
         # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
         gpu_devices=(0,1,2,3,4,5,6,7),
         # cache_dir='/path/to/local_ssd',

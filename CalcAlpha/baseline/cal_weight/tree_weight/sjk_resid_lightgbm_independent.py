@@ -61,11 +61,9 @@ def predict_fused(cache, predict, gain, scores, signal, stock_valid, ts, te, min
 def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                      train_days=504,valid_days=42,test_days=21,lag=1,
                      min_N_coverage=.1,winsor=(.01,.99),
-                     valid_metric='ccc',refit=True,early_stopping_rounds=20,
+                     valid_metric=None,refit=True,early_stopping_rounds=20,
                      params=None,param_grid=None,gpu_devices=None,prepare_workers=8,
                      cache_dir=None,name=None,output_dir='.'):
-    if valid_metric not in ('ccc','ic'):
-        raise ValueError('valid_metric 必须为 ccc 或 ic')
     data = load_data(source, data_root)
     dates,ticks,signal,returns,stock_valid,names,data_root = data
     alpha = load_alpha(dates,ticks,data_root,base_name)
@@ -79,9 +77,8 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                min_split_gain=0,learning_rate=.05,n_estimators=1000,
                feature_fraction=1.,bagging_fraction=1.,bagging_freq=0,max_bin=63,
                reg_lambda=1.,n_jobs=8,random_state=0,verbosity=-1)
-    candidates, suffix = objective_candidates(cfg,params,param_grid,[{}])
-    if any(c['objective'] not in ('ccc', 'regression', 'regression_l1') for c in candidates):
-        raise ValueError('objective 必须为 ccc、mse 或 mae')
+    candidates, suffix = objective_candidates(cfg,params,param_grid,[{}],valid_metric)
+    valid_metric = suffix
     name = f'sjk_resid_lightgbm_independent_{suffix}' if name is None else name
     if name == base_name:
         raise ValueError('输出名称不能覆盖原线性 Alpha')
@@ -110,7 +107,7 @@ if __name__ == '__main__':
     calculate_weight(
         gpu_devices=(4,5,6,7),
         cache_dir='/dev/shm',
-        valid_metric='ccc',      # 验证、选参和早停指标
+        valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
         params=dict(objective='ccc', device_type='cuda',gpu_device_id=0,n_jobs=8),
         param_grid=[dict(num_leaves=63,min_child_samples=1000,learning_rate=.05,n_estimators=1000)]
     )
