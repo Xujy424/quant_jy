@@ -63,7 +63,7 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                      min_N_coverage=.1,winsor=(.01,.99),
                      valid_metric='ccc',refit=True,early_stopping_rounds=20,
                      params=None,param_grid=None,gpu_devices=None,prepare_workers=8,
-                     cache_dir=None,name='sjk_resid_lightgbm_independent',output_dir='.'):
+                     cache_dir=None,name='sjk_resid_lightgbm_independent_ccc',output_dir='.'):
     if name == base_name:
         raise ValueError('输出名称不能覆盖原线性 Alpha')
     if valid_metric not in ('ccc','ic'):
@@ -77,13 +77,13 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
         raise ValueError('线性 Alpha 无有效样本')
     first = int(available[0])
     print(f'linear OOS start={dates[first]:%Y-%m-%d}', flush=True)
-    cfg = dict(objective='regression',num_leaves=63,min_child_samples=1000,
+    cfg = dict(objective='ccc',num_leaves=63,min_child_samples=1000,
                min_split_gain=0,learning_rate=.05,n_estimators=1000,
                feature_fraction=1.,bagging_fraction=1.,bagging_freq=0,max_bin=63,
                reg_lambda=1.,n_jobs=8,random_state=0,verbosity=-1)
     candidates = model_candidates(cfg,params,param_grid,[{}])
-    if any(c.get('objective')!='regression' for c in candidates):
-        raise ValueError('请使用 regression 目标')
+    if any(c.get('objective') not in ('regression', 'ccc') for c in candidates):
+        raise ValueError('请使用 ccc 或 regression 目标')
     devices = tuple(str(dev) for dev in (gpu_devices or ()))
     if devices:
         if len(set(devices))!=len(devices) or any(
@@ -92,7 +92,7 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
         candidates = [dict(c,gpu_device_id=0) for c in candidates]
     prepare = partial(prepare_day, signal=signal, returns=returns, stock_valid=stock_valid,
                       alpha=alpha, lag=lag, min_cov=min_N_coverage, winsor=winsor)
-    # 直接调用原 LightGBM：以真实残差和预测残差的 CCC/IC 选参及早停。
+    # 直接调用公共 LightGBM：CCC 训练残差，CCC/IC 选参及早停。
     fit = partial(fit_model, candidates=candidates, valid_metric=valid_metric,
                   early_stopping_rounds=early_stopping_rounds, refit=refit, groups={})
     return run_tree(

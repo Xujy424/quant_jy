@@ -1,4 +1,4 @@
-"""滚动 LightGBM：每日等权 MSE，窗口内共享分箱，可选早停。"""
+"""滚动 LightGBM：每日等权 CCC/MSE，窗口内共享分箱，可选早停。"""
 import os
 from pathlib import Path
 from itertools import chain
@@ -34,6 +34,9 @@ def model_config(candidate):
 
     cfg.setdefault('num_threads', cfg.pop('n_jobs', 4))
     cfg.setdefault('seed', cfg.pop('random_state', 0))
+    # Dataset/Booster 底层不识别 'ccc'；训练时再替换为自定义目标。
+    if cfg.get('objective') == 'ccc':
+        cfg['objective'] = 'none'
     cfg.update(metric='None', feature_pre_filter=False)
     if cfg.get('device_type', cfg.get('device', 'cpu')) == 'cpu' and not cfg.get('force_row_wise'):
         cfg.setdefault('force_col_wise', True)
@@ -66,8 +69,39 @@ def feval(pred, _, stats, metric):
     ]
 
 
+def ccc_objective(counts, y, extra=None):
+    """每日等权 CCC 精确梯度；使用正对角曲率近似，不使用 MSE 梯度。
+
+    extra 为联合残差模式的 (线性预测 p, 原标签 y)，树预测 q，
+    则对 p+q 计算 CCC 梯度。独立模式直接对 q 和残差标签计算。
+    """
+    base = None
+    if extra is not None:
+        base, y = extra.T
+    starts, counts, y, mean, var, _ = label_stats(counts, y)
+    mean_rows = np.repeat(mean, counts)
+    yc = y - mean_rows
+    # 将平均日损失整体乘以 N，避免梯度规模过小；每日权重仅计入一次。
+    scale = 2. * counts.mean() / counts
+
+    def objective(pred, _):
+        delta = np.asarray(pred, dtype=np.float64) - mean_rows
+        if base is not None:
+            delta += base
+        # D = E[(p-mu_y)^2] + Var(y)，避免方差相减的数值消减。
+        den = np.add.reduceat(delta * delta, starts) / counts + var + 1e-12
+        rho = 2. * np.add.reduceat(delta * yc, starts) / counts / den
+        hess = np.repeat(scale / den, counts)
+        delta *= np.repeat(rho, counts)
+        delta -= yc
+        delta *= hess
+        return delta.astype(np.float32), hess.astype(np.float32)
+
+    return objective
+
+
 def fit_candidates(items, train_set, valid_set, stats, valid_metric,
-                   early_stopping_rounds, refit, evaluate_fn=None):
+                   early_stopping_rounds, refit, train_counts, evaluate_fn=None, train_extra=None):
     """同一分箱的一组模型；只保留最优结果，避免逐个序列化。"""
     import lightgbm as lgb
 
@@ -81,18 +115,22 @@ def fit_candidates(items, train_set, valid_set, stats, valid_metric,
         eval_seconds += perf_counter()-mark
         return result
 
+    objective = (ccc_objective(train_counts, train_set.get_label(), train_extra)
+                 if any(c.get('objective') == 'ccc' for _, c, _, _ in items) else None)
     best = None
     for i, candidate, cfg, rounds in items:
+        train_cfg = (dict(cfg, objective=objective)
+                     if candidate.get('objective') == 'ccc' else cfg)
         mark = perf_counter()
         eval_seconds = 0.
         if early_stopping_rounds is None:
-            model = lgb.train(cfg, train_set, num_boost_round=rounds,
+            model = lgb.train(train_cfg, train_set, num_boost_round=rounds,
                               keep_training_booster=True)
             model.add_valid(valid_set, 'valid')
             metrics = {r[1]: r[2] for r in model.eval_valid(feval=evaluate)}
         else:
             model = lgb.train(
-                cfg, train_set, num_boost_round=rounds,
+                train_cfg, train_set, num_boost_round=rounds,
                 valid_sets=[valid_set], valid_names=['valid'], feval=evaluate,
                 keep_training_booster=True,
                 callbacks=[lgb.early_stopping(early_stopping_rounds,
@@ -111,7 +149,7 @@ def fit_candidates(items, train_set, valid_set, stats, valid_metric,
 
 
 def fit_binary(items, train_path, valid_path, stats, valid_metric,
-               early_stopping_rounds, refit):
+               early_stopping_rounds, refit, train_counts):
     """独立进程从同一分箱文件加载，不复制原始浮点 X、不重新分箱。"""
     import lightgbm as lgb
 
@@ -119,7 +157,7 @@ def fit_binary(items, train_path, valid_path, stats, valid_metric,
     train_set = lgb.Dataset(train_path, params=cfg).construct()
     valid_set = lgb.Dataset(valid_path, params=cfg, reference=train_set).construct()
     best = fit_candidates(items, train_set, valid_set, stats, valid_metric,
-                          early_stopping_rounds, refit)
+                          early_stopping_rounds, refit, train_counts)
     if best is not None and not refit:
         best = (*best[:-1], best[-1].model_to_string(num_iteration=best[4]))
     return best
@@ -164,7 +202,8 @@ def print_tree_stats(model, rounds):
 
 def fit_model(cache, a, b, c, d, candidates, refit,
               valid_metric, early_stopping_rounds, executor=None, candidate_workers=1,
-              tree_stats=False, *, evaluate_fn=None, skip_final=None, groups=None):
+              tree_stats=False, *, evaluate_fn=None, skip_final=None, groups=None,
+              fused_objective=False):
     """默认评价路径不变；自定义评价共用训练、分箱和 Refit。"""
     import lightgbm as lgb
 
@@ -177,6 +216,8 @@ def fit_model(cache, a, b, c, d, candidates, refit,
         train = collect_window(cache, a, b)
         valid = collect_window(cache, c, d)
         stats = None
+    fused_ccc = fused_objective and any(c.get('objective') == 'ccc' for c in candidates)
+    train_extra = cache.extra[cache.ptr[a]:cache.ptr[b]] if fused_ccc else None
     print(f'  collect={perf_counter()-mark:.2f}s', flush=True)
 
     # 相同分箱参数即使在网格中不相邻，也只构建一次 Dataset。
@@ -194,7 +235,7 @@ def fit_model(cache, a, b, c, d, candidates, refit,
         train_set = build_dataset(train, cfg)
         valid_set = build_dataset(valid, cfg, reference=train_set)
         print(f'  binning={perf_counter()-mark:.2f}s', flush=True)
-        if executor is not None and len(items) > 1 and evaluate_fn is None:
+        if executor is not None and len(items) > 1 and evaluate_fn is None and not fused_ccc:
             # 各进程独立 Booster，避免 OpenMP fork 死锁及 Dataset 并发修改。
             # 每个进程一批候选，分箱文件只加载一次；临时文件随当前组释放。
             with TemporaryDirectory(prefix='lgbm_bins_') as folder:
@@ -205,14 +246,15 @@ def fit_model(cache, a, b, c, d, candidates, refit,
                 del train_set, valid_set
                 jobs = [executor.submit(fit_binary, items[j::candidate_workers],
                         train_path, valid_path, stats, valid_metric,
-                        early_stopping_rounds, refit)
+                        early_stopping_rounds, refit, train[2])
                         for j in range(min(candidate_workers, len(items)))]
                 # 先等待所有任务退出，再删除二进制文件（错误时也一样）。
                 wait(jobs)
                 results = [job.result() for job in jobs]
         else:
             results = [fit_candidates(items, train_set, valid_set, stats,
-                         valid_metric, early_stopping_rounds, refit, evaluate_fn)]
+                         valid_metric, early_stopping_rounds, refit, train[2],
+                         evaluate_fn, train_extra)]
             del train_set, valid_set
         for result in results:
             if result is not None and (best is None or result[:2] > best[:2]):
@@ -229,10 +271,16 @@ def fit_model(cache, a, b, c, d, candidates, refit,
         mark = perf_counter()
         merged = collect_samples(cache, chain(range(a, b), range(c, d)))
         merged_set = build_dataset(merged, cfg)
+        train_cfg = cfg
+        if chosen.get('objective') == 'ccc':
+            extra = (np.concatenate((cache.extra[cache.ptr[a]:cache.ptr[b]],
+                                     cache.extra[cache.ptr[c]:cache.ptr[d]]))
+                     if fused_ccc else None)
+            train_cfg = dict(cfg, objective=ccc_objective(merged[2], merged_set.get_label(), extra))
         del merged
         refit_bin = perf_counter()-mark
         mark = perf_counter()
-        model = lgb.train(cfg, merged_set, num_boost_round=rounds, keep_training_booster=True)
+        model = lgb.train(train_cfg, merged_set, num_boost_round=rounds, keep_training_booster=True)
         model.free_dataset()
         del merged_set
         print(f'  refit_collect+bin={refit_bin:.2f}s, '
@@ -254,7 +302,7 @@ def calculate_weight(
         lag=1, min_N_coverage=.1, winsor=(.01, .99),
         params=None, param_grid=None,
         refit=True,
-        name='sjk_lightgbm',
+        name='sjk_lightgbm_ccc',
         valid_metric='ccc',
         early_stopping_rounds=10,
         output_dir='.', prepare_workers=4, candidate_workers=1,
@@ -262,7 +310,7 @@ def calculate_weight(
     ):
 
     base = dict(
-        objective='regression',
+        objective='ccc',          # 'regression' 保留原 MSE 训练
 
         # Boosting
         n_estimators=300,        # 最大迭代轮数，多少棵树
@@ -333,7 +381,7 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
         candidate_workers=1,
-        name='sjk_lightgbm_cache',  # 保留当前输出名称
+        name='sjk_lightgbm_ccc',  # 独立输出，不覆盖原 MSE 因子
         # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
         gpu_devices=(0,1,2,3,4,5,6,7),
         # cache_dir='/path/to/local_ssd',

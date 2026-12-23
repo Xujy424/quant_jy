@@ -79,7 +79,7 @@ def fusion_eval(p, stats, lambdas, metric):
 
 
 def fit_residual(cache, a, b, c, d, candidates, lambdas, metric, early_stop, refit, groups):
-    """仅定义融合评价；原生 LightGBM 的训练全部由公共 fit_model 完成。"""
+    """融合评价；CCC 训练固定以 p+r 为目标，lambda 仍由验证集选择。"""
     counts = np.diff(cache.ptr[c:d+1])
     counts = counts[counts > 0]
     if not counts.size:
@@ -90,7 +90,8 @@ def fit_residual(cache, a, b, c, d, candidates, lambdas, metric, early_stop, ref
     predict, gain, chosen, rounds, scores, tuned = fit_model(
         cache, a, b, c, d, candidates, refit, metric, early_stop,
         evaluate_fn=fusion_eval(p, stats, lambdas, metric),
-        skip_final=lambda scores: scores['fusion_lambda'] == 0, groups=groups
+        skip_final=lambda scores: scores['fusion_lambda'] == 0, groups=groups,
+        fused_objective=True
     )
     extra = dict(fusion_lambda=scores['fusion_lambda'],
                  linear_validation_ccc=linear['ccc'], linear_validation_ic=linear['ic'])
@@ -115,7 +116,7 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
                      min_N_coverage=.1,winsor=(.01,.99),fusion=1.,fusion_grid=None,
                      valid_metric='ccc',refit=True,early_stopping_rounds=20,
                      params=None,param_grid=None,gpu_devices=None,prepare_workers=8,
-                     cache_dir=None,name='sjk_resid_lightgbm',output_dir='.'):
+                     cache_dir=None,name='sjk_resid_lightgbm_ccc',output_dir='.'):
     if name == base_name:
         raise ValueError('输出名称不能覆盖原线性 Alpha')
     if valid_metric not in ('ccc','ic'):
@@ -132,13 +133,13 @@ def calculate_weight(source=None,data_root=None,base_name='sjk_elastic_net',
         raise ValueError('线性 Alpha 无有效样本')
     first = int(available[0])
     print(f'linear OOS start={dates[first]:%Y-%m-%d}', flush=True)
-    cfg = dict(objective='regression',num_leaves=63,min_child_samples=1000,
+    cfg = dict(objective='ccc',num_leaves=63,min_child_samples=1000,
                min_split_gain=0,learning_rate=.05,n_estimators=1000,
                feature_fraction=1.,bagging_fraction=1.,bagging_freq=0,max_bin=63,
                reg_lambda=1.,n_jobs=8,random_state=0,verbosity=-1)
     candidates = model_candidates(cfg,params,param_grid,[{}])
-    if any(c.get('objective')!='regression' for c in candidates):
-        raise ValueError('请使用 regression 目标')
+    if any(c.get('objective') not in ('regression', 'ccc') for c in candidates):
+        raise ValueError('请使用 ccc 或 regression 目标')
     devices = tuple(str(dev) for dev in (gpu_devices or ()))
     if devices:
         if len(set(devices))!=len(devices) or any(
