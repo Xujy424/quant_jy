@@ -381,7 +381,7 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
         candidate_workers=1,
-        name='sjk_lightgbm_ccc',  # 独立输出，不覆盖原 MSE 因子
+        name='sjk_lightgbm',  # 独立输出，不覆盖原 MSE 因子
         # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
         gpu_devices=(0,1,2,3,4,5,6,7),
         # cache_dir='/path/to/local_ssd',
