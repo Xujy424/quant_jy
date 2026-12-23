@@ -109,5 +109,5 @@ if __name__ == '__main__':
         #cache_dir='/dev/shm',
         valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
         params=dict(objective='mse', device_type='cuda',gpu_device_id=0,n_jobs=12),
-        param_grid=[dict(num_leaves=63,min_child_samples=500,learning_rate=.05,n_estimators=1000)]
+        param_grid=[dict(num_leaves=512,min_child_samples=500,learning_rate=.05,n_estimators=1000)]
     )
