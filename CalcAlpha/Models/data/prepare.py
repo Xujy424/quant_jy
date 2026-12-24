@@ -1,10 +1,17 @@
 """离线准备：统一索引、特征、标签、掩码与截面分组。"""
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from numpy.lib.format import open_memmap
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from CalcAlpha.baseline.cal_weight.backbone import process_features as baseline_features
+from CalcAlpha.baseline.data_utils import load_binary, load_stock_valid
 
 
 # 路径与参数
@@ -22,7 +29,9 @@ MONITOR_ROOT = LOCAL_ROOT / 'median_variables/monitor'
 UNIVERSE_FILE = None  # 可选原始 [T,N] bool 股票池
 OUTPUT = ROOT / 'transformer_gat_marketstate_prepared'
 
-SIGNAL_ZSCORE, SIGNAL_SOFT_CLIP, SOFT_CLIP_SCALE = True, 5.0, 1.0
+LABEL_HORIZON = 1  # 1 或 5，与 Config.horizon 一致；切换后重新准备数据
+MIN_N_COVERAGE, WINSOR = .1, (.01, .99)
+
 STATE_TRAIN_END = '2019-12-31'
 STATE_WINDOW, STATE_MIN_PERIODS = 252, 60
 STATE_CLIP, STATE_COVERAGE, STATE_MAX_GAP = 5.0, .95, 20
@@ -74,29 +83,12 @@ def process_index():
     return dates, ticks, names, ids, domains
 
 
-def soft_clip(x, threshold, scale=1.0):
-    if threshold is not None:
-        mask = np.abs(x) > threshold
-        tail = x[mask]
-        x[mask] = np.copysign(threshold + scale * np.log1p((np.abs(tail) - threshold) / scale), tail)
-    return x
-
-
-def process_features(raw, universe=None):
-    """[F,N] -> [N,F+1]：截面标准化、软截尾、填0及覆盖率。"""
-    valid = np.isfinite(raw)
-    if universe is not None:
-        valid &= universe[None, :]
-    x = np.where(valid, raw, 0).astype(np.float32, copy=False)
-    if SIGNAL_ZSCORE:
-        count = valid.sum(axis=1, keepdims=True).clip(min=1)
-        x = x.astype(np.float64) - x.sum(axis=1, keepdims=True, dtype=np.float64) / count
-        x[~valid] = 0
-        sd = np.sqrt(np.square(x).sum(axis=1, keepdims=True) / count)
-        x = (x / np.maximum(sd, 1e-6)).astype(np.float32)
-    soft_clip(x, SIGNAL_SOFT_CLIP, SOFT_CLIP_SCALE)
+def process_features(x):
+    """保留输入布局：baseline 标准化后填 0，并附加有效覆盖率。"""
+    valid = np.isfinite(x)
     result = np.empty((x.shape[1], x.shape[0] + 1), dtype=np.float32)
-    result[:, :-1], result[:, -1] = x.T, valid.mean(axis=0)
+    result[:, :-1] = np.nan_to_num(x.T, nan=0.)
+    result[:, -1] = valid.mean(axis=0)
     return result, valid.any(axis=0)
 
 
@@ -104,42 +96,35 @@ def mask_file(name):
     return 'active.npy' if name == 'active' else f'{name}_valid.npy'
 
 
-def process_signal(signal, ids, domains, universe, out):
+def process_signal(signal, ids, domains, universe, ret, out):
     """逐日写入密集特征；统一返回各域 Valid 与 Active 掩码。"""
     shape = (len(signal), len(ids))
     arrays = {name: open_memmap(out / f'{name}.npy', mode='w+', dtype=np.float32,
                                 shape=(*shape, len(cols) + 1))
               for name, cols in domains.items()}
     masks = {name: np.empty(shape, dtype=bool) for name in domains}
+    masks['active'] = np.empty(shape, dtype=bool)
+    label = np.full(shape, np.nan, dtype=np.float32)
     for day, raw in enumerate(signal):
-        u = None if universe is None else universe[day, ids]
+        raw = raw[:, ids]
+        raw_y = ret[day + 1, ids] if day + 1 < len(ret) else None
+        x, y, eligible = baseline_features(
+            raw, universe[day], MIN_N_COVERAGE, WINSOR, raw_y=raw_y
+        )
+        # Active 保留无标签股票；训练由有限标签筛选，预测池不按未来 Y 删股。
+        masks['active'][day] = universe[day] & np.isfinite(raw).any(axis=0)
+        if y is not None:
+            label[day, eligible] = y
         for name, cols in domains.items():
-            arrays[name][day], masks[name][day] = process_features(raw[np.ix_(cols, ids)], u)
+            arrays[name][day], masks[name][day] = process_features(x[cols])
         if (day + 1) % 200 == 0 or day + 1 == len(signal):
             print(f'signal: {day+1}/{len(signal)}', flush=True)
-    masks['active'] = np.logical_or.reduce(list(masks.values()))
+    masks['pv_fund'] = masks['pv'] | masks['fund']
     for x in arrays.values():
         x.flush()
     for name, mask in masks.items():
         np.save(out / mask_file(name), mask)
-    return masks
-
-
-def process_vwap(ret, ids, horizon, active):
-    """T+1 对齐，信号日股票池内截面标准化；无效及常数截面保留 NaN。"""
-    label = np.full(active.shape, np.nan, dtype=np.float32)
-    for day in range(max(0, len(ret) - horizon - 1)):
-        y = ret[day + 1, ids]
-        valid = active[day] & np.isfinite(y) & (y > -1)
-        if valid.sum() < 2:
-            continue
-        x = y[valid].astype(np.float64)
-        x -= x[0]
-        x -= x.mean()
-        sd = np.sqrt(np.mean(x ** 2))
-        if 0 < sd < np.inf:
-            label[day, valid] = x / sd
-    return label
+    return masks, label
 
 
 def align_local_dates(dates):
@@ -234,6 +219,10 @@ def main():
     ):
         raise ValueError('股票池必须为原始 [T,N] bool')
 
+    stock_valid = load_stock_valid(dates, ticks[ids], LOCAL_ROOT)
+    if universe is not None:
+        stock_valid &= universe[:len(dates), ids]
+
     OUTPUT.mkdir(parents=True, exist_ok=False)
 
     # 保存紧凑索引
@@ -251,18 +240,23 @@ def main():
         return dict(file=f'{name}.npy', scope=scope, **kwargs)
 
     # ==================== 2. Signal 特征 ====================
-    # 逐日截面标准化、软截尾、缺失填充及覆盖率
-    signal = mmap(SIGNAL_FILE, '<f4', (t, f, n))[:len(dates)]
-    masks = process_signal(signal, ids, domains, universe, OUTPUT)
+    # baseline 同步筛选 XY、分位数去极值、标准化，再填 0。
+    signal = load_binary(SIGNAL_FILE, (t, f, n))[:len(dates)]
+    return_file = {1: VWAP1_FILE, 5: VWAP5_FILE}[LABEL_HORIZON]
+    ret = load_binary(return_file, (t, n))[:len(dates)]
+    masks, label = process_signal(signal, ids, domains, stock_valid, ret, OUTPUT)
 
     for name, cols in domains.items():
         features[name] = spec(
             name,
             names=names[cols].tolist() + ['coverage'],
             processing=dict(
-                zscore=SIGNAL_ZSCORE,
-                soft_clip=SIGNAL_SOFT_CLIP,
-                soft_clip_scale=SOFT_CLIP_SCALE
+                zscore=True,
+                winsor=WINSOR,
+                min_N_coverage=MIN_N_COVERAGE,
+                min_count=2,
+                fillna=0,
+                label_horizon=LABEL_HORIZON
             )
         )
 
@@ -322,23 +316,18 @@ def main():
     )
 
     # ==================== 5. VWAP 收益标签 ====================
-    # T+1 成交对齐，在信号日 Active 股票池内截面标准化
-    for h, path in {1: VWAP1_FILE, 5: VWAP5_FILE}.items():
-        ret = mmap(path, '<f8', (t, n))[:len(dates)]
-        label = process_vwap(ret, ids, h, masks['active'])
-
-        file = f'label_{h}d.npy'
-        np.save(OUTPUT / file, label)
-
-        labels[str(h)] = dict(
-            file=file,
-            execution_lag=1,
-            normalization='cross_section_zscore',
-            source=str(path),
-            universe='signal_day_active',
-            soft_clip=None,
-            invalid_return='nonfinite_or_le_minus_one'
-        )
+    # 收益文件已包含持有期，仅 shift(-1)，不额外截断 horizon 天。
+    file = f'label_{LABEL_HORIZON}d.npy'
+    np.save(OUTPUT / file, label)
+    labels[str(LABEL_HORIZON)] = dict(
+        file=file,
+        execution_lag=1,
+        normalization='cross_section_zscore',
+        winsor=WINSOR,
+        source=str(return_file),
+        universe='tradable_t_and_finite_y_and_any_finite_raw_x',
+        invalid_return='nonfinite'
+    )
 
     # ==================== 6. Mask 有效性掩码 ====================
     # 各特征域 Valid 与公共股票池 Active 已在 Signal 阶段保存
@@ -346,15 +335,6 @@ def main():
         name: dict(file=mask_file(name), scope='stock')
         for name in masks
     }
-
-    # 当前 Active = PV | Fund，联合 Valid 复用 Active 文件
-    mask_specs['pv_fund'] = dict(
-        **mask_specs['active'],
-        processing=dict(
-            operation='or',
-            inputs=['pv', 'fund']
-        )
-    )
 
     # ==================== 7. Metadata 数据描述 ====================
     # 所有数据生成完成后，统一发布 Metadata

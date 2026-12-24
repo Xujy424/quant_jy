@@ -29,7 +29,7 @@ class Config:
     # 数据与实验
     data_dir: Path = ROOT / 'transformer_gat_marketstate_prepared'
     output: Path = Path(__file__).resolve().parent / 'outputs'
-    models: tuple = ('base', 'concat', 'film', 'moe', 'gru_base', 'gru_state')
+    models: tuple = ('base', 'concat', 'film', 'moe', 'gru_base', 'gru_state', 'mlp')
     horizon: int = 1
     lookback: int = 10
     split: FixedSplit | RollingSplit = field(default_factory=FixedSplit)
@@ -40,7 +40,7 @@ class Config:
     heads: int = 4
     layers: int = 2
     gat_layers: int = 1
-    dropout: float = .1
+    dropout: float = .3
 
     # 优化目标：普通损失名称，或 model（模型自定义损失）
     loss: str | dict = 'ccc'
