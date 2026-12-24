@@ -18,9 +18,9 @@ class FixedSplit:
 class RollingSplit:
     first_test: str = '2021-01-01'
     test_end: str = '2024-12-31'
-    train_days: int = 1008
-    valid_days: int = 63
-    test_days: int = 63
+    train_days: int = 504
+    valid_days: int = 42
+    test_days: int = 21
     mode: str = field(default='rolling', init=False)
 
 
@@ -30,8 +30,8 @@ class Config:
     data_dir: Path = ROOT / 'transformer_gat_marketstate_prepared'
     output: Path = Path(__file__).resolve().parent / 'outputs'
     models: tuple = ('base', 'concat', 'film', 'moe', 'gru_base', 'gru_state')
-    horizon: int = 5
-    lookback: int = 60
+    horizon: int = 1
+    lookback: int = 10
     split: FixedSplit | RollingSplit = field(default_factory=FixedSplit)
     # 滚动模式：将上一行的 FixedSplit 改为 RollingSplit
 
@@ -58,8 +58,8 @@ class Config:
     ))
 
     # 训练
-    epochs: int = 50
-    patience: int = 6
+    epochs: int = 100
+    patience: int = 20
     lr: float = 3e-4
     weight_decay: float = 1e-4
     accum: int = 4
