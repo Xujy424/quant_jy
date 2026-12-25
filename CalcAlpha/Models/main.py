@@ -1,10 +1,31 @@
 """统一固定/滚动实验入口；仅修改 Config 即可切换。"""
 from dataclasses import replace
+import torch
 import pandas as pd
 from config import Config, FixedSplit, RollingSplit
 from dataset import PanelDataset
 from models import build_model, input_spec
 from trainer import device_for, seed_all, write_config, run_window, save_results
+
+
+def transfer_weights(previous, current, old_columns, new_columns):
+    """相同结构参数继承；输入投影按原始因子列对齐。"""
+    old = previous.state_dict()
+    new = current.state_dict()
+    projections = {'pv_proj.weight': 'pv', 'fund_proj.weight': 'fund',
+                   'temporal.proj.weight': 'pv', 'gat.proj.0.weight': 'fund'}
+    for key, value in new.items():
+        if key in projections:
+            domain = projections[key]
+            if domain in old_columns and domain in new_columns:
+                positions = {int(col): i for i, col in enumerate(old_columns[domain])}
+                for j, col in enumerate(new_columns[domain]):
+                    i = positions.get(int(col))
+                    if i is not None:
+                        value[:, j].copy_(old[key][:, i])
+        elif key in old and old[key].shape == value.shape:
+            value.copy_(old[key])
+    current.load_state_dict(new)
 
 
 def make_splits(data, split):
@@ -39,7 +60,7 @@ def run(cfg):
         seed_all(c.seed)
         data = PanelDataset(c.data_dir, c.horizon, **input_spec(name, c.lookback))
         splits = list(make_splits(data, c.split))
-        model = build_model(name, data.dims, c)
+        model, previous_columns = None, None
         out = root / name
         write_config(out, c, name, data)
         predictions, rows = [], []
@@ -50,6 +71,12 @@ def run(cfg):
             tr, va, te = split
             window = out/'windows'/f'{i:03d}' if rolling else out
             print(f'{name} window={i}/{len(splits)} train/valid/test={[len(x) for x in split]} test={data.dates[te[0]]}~{data.dates[te[-1]]}', flush=True)
+            columns = data.select_factors(tr, threshold=0.1)
+            previous = model
+            model = build_model(name, data.dims, c)
+            if previous is not None and getattr(model, 'warm_start', True) and isinstance(model, torch.nn.Module):
+                transfer_weights(previous, model, previous_columns, columns)
+            previous_columns = columns
             best, pred = run_window(model, data, split, c, window, device)
             predictions.append(pred)
             if rolling:

@@ -477,7 +477,7 @@ if __name__ == '__main__':
         valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
         # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
         gpu_devices=(0,1,2,3,4),
-        # cache_dir='/path/to/local_ssd',
+        cache_dir='/dev/shm',
         early_stopping_rounds=20,
         params=dict(
             objective='ccc',     # 训练损失：'ccc' / 'ic' / 'mse' / 'mae'

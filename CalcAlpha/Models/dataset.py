@@ -5,6 +5,17 @@ from pathlib import Path
 import numpy as np
 
 
+class FactorView:
+    """按日期块惰性选取因子列，兼容原Loader的数组切片接口。"""
+    def __init__(self, array, columns):
+        self.array, self.columns = array, columns
+        self.shape = (*array.shape[:-1], len(columns))
+        self.dtype = array.dtype
+
+    def __getitem__(self, index):
+        return np.take(self.array[index], self.columns, axis=-1)
+
+
 class PanelDataset:
     def __init__(self, root, horizon, windows, masks=None):
         # 1. 数据协议与窗口
@@ -25,6 +36,7 @@ class PanelDataset:
 
         # 3. 密集特征与预计算分组
         self.dense, self.groups, self.dims = {}, {}, {}
+        self.factor_coverage, self.original_dense = {}, {}
         for name, window in self.windows.items():
             spec = self.meta['features'][name]
             if spec.get('layout') == 'groups':
@@ -35,6 +47,9 @@ class PanelDataset:
             else:
                 x, scope = self.load(spec['file']), spec['scope']
                 self.dense[name] = (x, scope, window)
+                if spec.get('factor_coverage'):
+                    self.original_dense[name] = (x, scope, window)
+                    self.factor_coverage[name] = self.load(spec['factor_coverage'])
                 s = x.shape[2:] if scope == 'stock' else x.shape[1:]
                 self.dims[name] = s[0] if len(s) == 1 else s or 1
 
@@ -42,6 +57,18 @@ class PanelDataset:
         for name, window in self.mask_windows.items():
             spec = mask_specs[name]
             self.dense[f'{name}_valid'] = (self.load(spec['file']), spec['scope'], window)
+
+    def select_factors(self, train, threshold=0.1):
+        """仅依据Train日期筛选，保留原有coverage附加列。"""
+        selected = {}
+        for name, coverage in self.factor_coverage.items():
+            idx = np.flatnonzero(coverage[train].mean(axis=0) >= threshold)
+            x, scope, window = self.original_dense[name]
+            columns = np.r_[idx, x.shape[-1] - 1]
+            self.dense[name] = (FactorView(x, columns), scope, window)
+            self.dims[name] = len(columns)
+            selected[name] = columns
+        return selected
 
     def load(self, file):
         return np.load(self.root / file, mmap_mode='r')

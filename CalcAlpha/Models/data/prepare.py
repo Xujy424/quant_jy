@@ -111,6 +111,8 @@ def process_signal(signal, ids, domains, universe, ret, out):
     masks['active'] = np.empty(shape, dtype=bool)
 
     label = np.full(shape, np.nan, dtype=np.float32)
+    coverage = {name: np.empty((len(signal), len(cols)), dtype=np.float32)
+                for name, cols in domains.items()}
 
     for day, raw in enumerate(signal):
         raw = raw[:, ids]   # F,N
@@ -123,9 +125,13 @@ def process_signal(signal, ids, domains, universe, ret, out):
         if y is not None:
             label[day, eligible] = y
         for name, cols in domains.items():
+            active = masks['active'][day]
+            coverage[name][day] = np.isfinite(x[cols][:, active]).mean(axis=1) if active.any() else 0
             arrays[name][day], masks[name][day] = process_features(x[cols])
         if (day + 1) % 200 == 0 or day + 1 == len(signal):
             print(f'signal: {day+1}/{len(signal)}', flush=True)
+    for name, values in coverage.items():
+        np.save(out / f'{name}_factor_coverage.npy', values)
     masks['pv_fund'] = masks['pv'] | masks['fund']
     for x in arrays.values():
         x.flush()
@@ -257,6 +263,7 @@ def main():
         features[name] = spec(
             name,
             names=names[cols].tolist() + ['coverage'],
+            factor_coverage=f'{name}_factor_coverage.npy',
             processing=dict(
                 zscore=True,
                 winsor=WINSOR,

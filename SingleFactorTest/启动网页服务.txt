@@ -5,3 +5,10 @@ rm -r -- /tmp/tree_samples_2rr42c35
 df -h /tmp
 df -h /dev/shm
 free -h
+
+
+(base) [xujiayi@GPUSVR002 quant_jy]$ df -h /dev/shm /tmp .
+(base) [xujiayi@GPUSVR002 quant_jy]$ du -sh /dev/shm/tree_samples_* /tmp/tree_samples_* 2>/dev/null
+15G     /tmp/tree_samples_5sn18yq1
+12G     /tmp/tree_samples_f1twjptm
+(base) [xujiayi@GPUSVR002 quant_jy]$ rm -rf -- /tmp/tree_samples_f1twjptm
