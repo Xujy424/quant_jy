@@ -44,6 +44,18 @@ def collect_window(cache, a, b):
     return xs, cache.y[ptr[0]:ptr[-1]], counts, weight
 
 
+def window_features(xs, min_cov=.1):
+    """按训练窗口每日有效股票截面覆盖率均值筛选因子。"""
+    coverage = np.mean([np.isfinite(x).mean(axis=0) for x in xs], axis=0)
+    return np.flatnonzero(coverage >= min_cov)
+
+
+def select_features(samples, indices):
+    """只裁剪特征列，标签、日样本数和权重不变。"""
+    xs, y, counts, weight = samples
+    return [x[:, indices] for x in xs], y, counts, weight
+
+
 def label_stats(counts, y):
     """预计算每日标签统计量。"""
     starts = np.r_[0, np.cumsum(counts)[:-1]]
@@ -88,7 +100,13 @@ def daily_metrics(pred, stats):
 def predict_test(predict, gain, signal, stock_valid, ts, te, min_cov, winsor):
     """分块合并测试截面；测试股票池不使用未来标签。"""
     values = np.full((te-ts, signal.shape[2]), np.nan, np.float32)
-    used = np.isfinite(gain) & (gain > 0)
+    used = getattr(predict, 'feature_indices', None)
+    if used is not None:
+        mask = np.zeros(signal.shape[1], dtype=bool)
+        mask[used] = True
+        used = mask
+    else:
+        used = np.isfinite(gain) & (gain > 0)
     if not used.any():
         return values
     # 限制单批原始 X 的大小；不拼接整个历史测试区间。

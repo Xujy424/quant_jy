@@ -17,6 +17,8 @@ if not __package__:
 from CalcAlpha.baseline.cal_weight.tree_weight.backbone import (
     collect_samples,
     collect_window,
+    window_features,
+    select_features,
     label_stats,
     daily_metrics,
     run_tree,
@@ -282,7 +284,7 @@ def print_tree_stats(model, rounds):
 def fit_model(cache, a, b, c, d, candidates, refit,
               valid_metric, early_stopping_rounds, executor=None, candidate_workers=1,
               tree_stats=False, *, evaluate_fn=None, skip_final=None, groups=None,
-              fused_objective=False):
+              fused_objective=False, min_cov=.1):
     """默认评价路径不变；自定义评价共用训练、分箱和 Refit。"""
     import lightgbm as lgb
 
@@ -295,6 +297,9 @@ def fit_model(cache, a, b, c, d, candidates, refit,
         train = collect_window(cache, a, b)
         valid = collect_window(cache, c, d)
         stats = None
+    feature_indices = window_features(train[0], min_cov)
+    train = select_features(train, feature_indices)
+    valid = select_features(valid, feature_indices)
     fused_custom = fused_objective and candidates[0]['objective'] in CUSTOM_OBJECTIVES
     train_extra = cache.extra[cache.ptr[a]:cache.ptr[b]] if fused_custom else None
     print(f'  collect={perf_counter()-mark:.2f}s', flush=True)
@@ -352,6 +357,7 @@ def fit_model(cache, a, b, c, d, candidates, refit,
     if refit:
         mark = perf_counter()
         merged = collect_samples(cache, chain(range(a, b), range(c, d)))
+        merged = select_features(merged, feature_indices)
         merged_set = build_dataset(merged, cfg)
         train_cfg = cfg
         factory = CUSTOM_OBJECTIVES.get(chosen['objective'])
@@ -374,8 +380,10 @@ def fit_model(cache, a, b, c, d, candidates, refit,
     if tree_stats:
         print_tree_stats(model, rounds)
 
-    gain = model.feature_importance(importance_type='gain', iteration=rounds)
+    gain = np.zeros(cache.x.shape[1] if hasattr(cache, 'x') else cache[a][0].shape[1])
+    gain[feature_indices] = model.feature_importance(importance_type='gain', iteration=rounds)
     predict = partial(model.predict, num_threads=cfg['num_threads'], num_iteration=rounds)
+    predict.feature_indices = feature_indices
     return predict, gain, chosen, rounds, metrics, tuned
 
 
@@ -452,7 +460,8 @@ def calculate_weight(
     with executor as pool:
         fit = partial(fit_model, candidates=candidates, refit=refit,
                       valid_metric=valid_metric, early_stopping_rounds=early_stopping_rounds,
-                      executor=pool, candidate_workers=workers, tree_stats=tree_stats)
+                      executor=pool, candidate_workers=workers, tree_stats=tree_stats,
+                      min_cov=min_N_coverage)
         return run_tree(fit, source, data_root, train_days, valid_days, test_days,
                         lag, min_N_coverage, winsor, name, valid_metric, refit,
                         output_dir, prepare_workers, gpu_devices, cache_dir)
@@ -464,7 +473,7 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
         candidate_workers=1,
-        name='sjk_lightgbm',  # 原入口输出名称
+        name='sjk_lightgbm_cache',  # 原入口输出名称
         valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
         # 多卡独立窗口（使用空闲物理卡号、本地高速磁盘）：
         gpu_devices=(0,1,2,3,4,5,6,7),
@@ -483,9 +492,9 @@ if __name__ == '__main__':
                 min_child_samples=n,
                 min_split_gain=0,
                 learning_rate=0.05,
-                n_estimators=1000
+                n_estimators=500
             )
-            for k in (32,64,128,256,512)
-            for n in (50,100,300,500,1000)
+            for k in (256,512,1024)
+            for n in (300,500,1000)
         ]
     )

@@ -99,20 +99,27 @@ def mask_file(name):
 def process_signal(signal, ids, domains, universe, ret, out):
     """逐日写入密集特征；统一返回各域 Valid 与 Active 掩码。"""
     shape = (len(signal), len(ids))
-    arrays = {name: open_memmap(out / f'{name}.npy', mode='w+', dtype=np.float32,
-                                shape=(*shape, len(cols) + 1))
-              for name, cols in domains.items()}
+    arrays = {
+        name: open_memmap(
+            out / f'{name}.npy', mode='w+', dtype=np.float32,
+            shape=(*shape, len(cols) + 1)
+        )
+        for name, cols in domains.items()
+    }  # (T,N,K+1)
+    # 记录每个交易日、每只股票在各个因子域内是否具有有效特征 (T,N)
     masks = {name: np.empty(shape, dtype=bool) for name in domains}
     masks['active'] = np.empty(shape, dtype=bool)
+
     label = np.full(shape, np.nan, dtype=np.float32)
+
     for day, raw in enumerate(signal):
-        raw = raw[:, ids]
+        raw = raw[:, ids]   # F,N
         raw_y = ret[day + 1, ids] if day + 1 < len(ret) else None
         x, y, eligible = baseline_features(
             raw, universe[day], MIN_N_COVERAGE, WINSOR, raw_y=raw_y
         )
         # Active 保留无标签股票；训练由有限标签筛选，预测池不按未来 Y 删股。
-        masks['active'][day] = universe[day] & np.isfinite(raw).any(axis=0)
+        masks['active'][day] = universe[day] & np.isfinite(raw).any(axis=0)  # N
         if y is not None:
             label[day, eligible] = y
         for name, cols in domains.items():
