@@ -18,9 +18,9 @@ class FixedSplit:
 class RollingSplit:
     first_test: str = '2021-01-01'
     test_end: str = '2024-12-31'
-    train_days: int = 252*3
-    valid_days: int = 252
-    test_days: int = 252
+    train_days: int = 504
+    valid_days: int = 42
+    test_days: int = 21
     mode: str = field(default='rolling', init=False)
 
 
@@ -31,16 +31,17 @@ class Config:
     output: Path = Path(__file__).resolve().parent / 'outputs'
     models: tuple = ('base', 'concat', 'film', 'moe', 'gru_base', 'gru_state', 'mlp')
     horizon: int = 1
+    label_variant: str = 'zscore'  # zscore / mad / asinh / yeojohnson
     lookback: int = 60
     split: FixedSplit | RollingSplit = field(default_factory=RollingSplit)
     # 滚动模式：将上一行的 FixedSplit 改为 RollingSplit
 
     # 模型
-    hidden: int = 64
+    hidden: int = 256
     heads: int = 4
-    layers: int = 2
+    layers: int = 3
     gat_layers: int = 1
-    dropout: float = .5
+    dropout: float = .3
 
     # 优化目标：普通损失名称，或 model（模型自定义损失）
     loss: str | dict = 'ccc'

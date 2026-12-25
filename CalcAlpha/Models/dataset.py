@@ -17,7 +17,7 @@ class FactorView:
 
 
 class PanelDataset:
-    def __init__(self, root, horizon, windows, masks=None):
+    def __init__(self, root, horizon, windows, masks=None, label_variant="zscore"):
         # 1. 数据协议与窗口
         self.root = Path(root)
         self.meta = json.loads((self.root / 'metadata.json').read_text(encoding='utf-8'))
@@ -31,7 +31,12 @@ class PanelDataset:
         self.dates, self.ticks, self.stock_ids = map(self.load, ('dates.npy', 'ticks.npy', 'stock_ids.npy'))
         mask_specs = self.meta['masks']
         label_spec = self.meta['labels'][str(horizon)]
-        self.active, self.label = self.load(mask_specs['active']['file']), self.load(label_spec['file'])
+        label_file = Path(label_spec['file'])
+        if label_variant != 'zscore':
+            label_file = label_file.with_name(f'{label_file.stem}_{label_variant}.npy')
+        if not (self.root / label_file).exists():
+            raise FileNotFoundError(f'标签不存在: {self.root / label_file}，请先运行 prepare_labels.py')
+        self.active, self.label = self.load(mask_specs['active']['file']), self.load(label_file)
         self.horizon = horizon
 
         # 3. 密集特征与预计算分组

@@ -56,10 +56,10 @@ def run(cfg):
         c = replace(cfg, loss=cfg.loss[name]) if isinstance(cfg.loss, dict) else cfg
         device = device_for(c)
         seed_all(c.seed)
-        data = PanelDataset(c.data_dir, c.horizon, **input_spec(name, c.lookback))
+        data = PanelDataset(c.data_dir, c.horizon, **input_spec(name, c.lookback), label_variant=c.label_variant)
         splits = list(make_splits(data, c.split))
         model, previous_columns = None, None
-        out = root / name
+        out = root / c.label_variant / name
         write_config(out, c, name, data)
         predictions, rows = [], []
         rolling = isinstance(c.split, RollingSplit)
