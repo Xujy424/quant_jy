@@ -18,9 +18,9 @@ class FixedSplit:
 class RollingSplit:
     first_test: str = '2021-01-01'
     test_end: str = '2024-12-31'
-    train_days: int = 504
-    valid_days: int = 42
-    test_days: int = 21
+    train_days: int = 252*3
+    valid_days: int = 252
+    test_days: int = 252
     mode: str = field(default='rolling', init=False)
 
 
@@ -36,11 +36,11 @@ class Config:
     # 滚动模式：将上一行的 FixedSplit 改为 RollingSplit
 
     # 模型
-    hidden: int = 256
+    hidden: int = 64
     heads: int = 4
-    layers: int = 3
+    layers: int = 2
     gat_layers: int = 1
-    dropout: float = .3
+    dropout: float = .5
 
     # 优化目标：普通损失名称，或 model（模型自定义损失）
     loss: str | dict = 'ccc'
