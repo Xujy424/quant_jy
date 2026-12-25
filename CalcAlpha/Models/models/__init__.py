@@ -4,7 +4,6 @@ from .gru import ResidualGRU
 from .mlp import MLP
 from .hybrid_film import HybridFiLM
 from .hybrid_moe import HybridMoE
-from .lasso_model import Lasso
 
 
 def input_spec(name, lookback):
@@ -24,14 +23,6 @@ def input_spec(name, lookback):
 
 
 def build_model(name, dims, cfg):
-    if name == 'lasso':
-        return Lasso(dims, cfg)
-    if name == 'lightgbm':
-        from .lightgbm_model import LightGBM
-        return LightGBM(dims, cfg)
-    if name == 'linear':
-        from .baseline import Linear
-        return Linear(dims, cfg)
     if name == 'mlp':
         return MLP(dims, cfg)
     if name in ('gru_base', 'gru_state'):

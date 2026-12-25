@@ -31,14 +31,14 @@ class Config:
     output: Path = Path(__file__).resolve().parent / 'outputs'
     models: tuple = ('base', 'concat', 'film', 'moe', 'gru_base', 'gru_state', 'mlp')
     horizon: int = 1
-    lookback: int = 10
-    split: FixedSplit | RollingSplit = field(default_factory=FixedSplit)
+    lookback: int = 60
+    split: FixedSplit | RollingSplit = field(default_factory=RollingSplit)
     # 滚动模式：将上一行的 FixedSplit 改为 RollingSplit
 
     # 模型
-    hidden: int = 128
+    hidden: int = 256
     heads: int = 4
-    layers: int = 2
+    layers: int = 3
     gat_layers: int = 1
     dropout: float = .3
 
@@ -58,9 +58,9 @@ class Config:
     ))
 
     # 训练
-    epochs: int = 100
-    patience: int = 20
-    lr: float = 3e-4
+    epochs: int = 50
+    patience: int = 6
+    lr: float = 1e-3
     weight_decay: float = 1e-4
     accum: int = 4
     seed: int = 42
@@ -68,6 +68,6 @@ class Config:
     amp: bool = True
 
     # 读数
-    block_size: int = 32
+    block_size: int = 64
     gpu_cache: bool = True
     prefetch: bool = True

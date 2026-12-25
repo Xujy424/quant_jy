@@ -121,7 +121,7 @@ def process_signal(signal, ids, domains, universe, ret, out):
             raw, universe[day], MIN_N_COVERAGE, WINSOR, raw_y=raw_y
         )
         # Active 保留无标签股票；训练由有限标签筛选，预测池不按未来 Y 删股。
-        masks['active'][day] = universe[day] & np.isfinite(raw).any(axis=0)  # N
+        masks['active'][day] = universe[day] & eligible  # N
         if y is not None:
             label[day, eligible] = y
         for name, cols in domains.items():
@@ -131,7 +131,7 @@ def process_signal(signal, ids, domains, universe, ret, out):
         if (day + 1) % 200 == 0 or day + 1 == len(signal):
             print(f'signal: {day+1}/{len(signal)}', flush=True)
     for name, values in coverage.items():
-        np.save(out / f'{name}_factor_coverage.npy', values)
+        np.save(out / f'{name}_factor_coverage.npy', values)  # T,F
     masks['pv_fund'] = masks['pv'] | masks['fund']
     for x in arrays.values():
         x.flush()

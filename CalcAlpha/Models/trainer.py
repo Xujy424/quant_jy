@@ -199,7 +199,7 @@ def run_window(model, data, splits, cfg, out, device):
 
 
 def write_config(out, cfg, name, data):
-    out.mkdir(parents=True, exist_ok=False)
+    out.mkdir(parents=True, exist_ok=True)
     settings = dict(asdict(cfg), model_name=name, prepared_metadata=data.meta,
                     windows=data.windows, mask_windows=data.mask_windows)
     (out/'config.json').write_text(json.dumps(settings, default=str, ensure_ascii=False, indent=2), encoding='utf-8')
