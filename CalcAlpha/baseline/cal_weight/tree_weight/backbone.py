@@ -101,13 +101,9 @@ def predict_test(predict, gain, signal, stock_valid, ts, te, min_cov, winsor):
     """分块合并测试截面；测试股票池不使用未来标签。"""
     values = np.full((te-ts, signal.shape[2]), np.nan, np.float32)
     used = getattr(predict, 'feature_indices', None)
-    if used is not None:
-        mask = np.zeros(signal.shape[1], dtype=bool)
-        mask[used] = True
-        used = mask
-    else:
-        used = np.isfinite(gain) & (gain > 0)
-    if not used.any():
+    if used is None:
+        used = np.flatnonzero(np.isfinite(gain) & (gain > 0))
+    if not len(used):
         return values
     # 限制单批原始 X 的大小；不拼接整个历史测试区间。
     for start in range(ts, te, 8):
@@ -116,10 +112,11 @@ def predict_test(predict, gain, signal, stock_valid, ts, te, min_cov, winsor):
             x, _, eligible = process_features(
                 signal[t], stock_valid[t], min_cov, winsor, compact=True
             )
-            has = np.isfinite(x.T) @ used
+            selected = x[used]
+            has = np.isfinite(selected).any(axis=0)
             if has.any():
                 ix = np.flatnonzero(eligible)[has]
-                xs.append(np.ascontiguousarray(x[:, has].T, dtype=np.float32))
+                xs.append(np.ascontiguousarray(selected[:, has].T, dtype=np.float32))
                 rows.append(np.full(len(ix), t-ts, dtype=np.intp))
                 ids.append(ix)
         if xs:
