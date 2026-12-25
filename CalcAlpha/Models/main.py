@@ -38,11 +38,11 @@ def make_splits(data, split):
         yield data.split(start, valid, test, stop)
     elif isinstance(split, RollingSplit):
         first = data.boundary(split.first_test)
-        if first >= stop or first < split.train_days + split.valid_days or min(split.train_days, split.valid_days, split.test_days) < 1:
+        if first >= stop or first < split.train_days + split.valid_days + 2 * data.horizon or min(split.train_days, split.valid_days, split.test_days) < 1:
             raise ValueError('滚动窗口长度或测试区间错误')
         for test in range(first, stop, split.test_days):
-            valid = test - split.valid_days
-            start = valid - split.train_days
+            valid = test - split.valid_days - data.horizon
+            start = valid - split.train_days - data.horizon
             yield data.split(start, valid, test, min(test+split.test_days, stop))
     else:
         raise TypeError('未知划分模式')
@@ -54,8 +54,6 @@ def run(cfg):
     for name in cfg.models:
         # 支持全模型同一损失，也支持按模型选择损失。
         c = replace(cfg, loss=cfg.loss[name]) if isinstance(cfg.loss, dict) else cfg
-        if name in ('lasso', 'lightgbm'):
-            c = replace(c, device='cpu')
         device = device_for(c)
         seed_all(c.seed)
         data = PanelDataset(c.data_dir, c.horizon, **input_spec(name, c.lookback))
@@ -84,10 +82,10 @@ def run(cfg):
                     window=i, 
                     train_start=data.dates[tr[0]], 
                     train_end=data.dates[tr[-1]],
-                    train_label_end=data.dates[tr[-1]+data.offset],
+                    train_label_end=data.dates[tr[-1]+data.horizon],
                     valid_start=data.dates[va[0]], 
                     valid_end=data.dates[va[-1]],
-                    valid_label_end=data.dates[va[-1]+data.offset],
+                    valid_label_end=data.dates[va[-1]+data.horizon],
                     test_start=data.dates[te[0]], 
                     test_end=data.dates[te[-1]],
                     train_days=len(tr), valid_days=len(va), test_days=len(te),

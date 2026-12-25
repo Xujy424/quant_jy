@@ -32,7 +32,7 @@ class PanelDataset:
         mask_specs = self.meta['masks']
         label_spec = self.meta['labels'][str(horizon)]
         self.active, self.label = self.load(mask_specs['active']['file']), self.load(label_spec['file'])
-        self.offset = horizon + label_spec['execution_lag']
+        self.horizon = horizon
 
         # 3. 密集特征与预计算分组
         self.dense, self.groups, self.dims = {}, {}, {}
@@ -75,8 +75,8 @@ class PanelDataset:
 
     def split(self, start, valid, test, end):
         """剔除跨越训练/验证边界的标签，防止未来信息泄漏。"""
-        train = np.arange(max(start, self.lookback-1), valid-self.offset)
-        val, pred = np.arange(valid, test-self.offset), np.arange(test, end)
+        train = np.arange(max(start, self.lookback-1), valid-self.horizon)
+        val, pred = np.arange(valid, test-self.horizon), np.arange(test, end)
         if not (0 <= start < valid < test < end <= len(self.dates)) or not all(map(len, (train, val, pred))):
             raise ValueError('时间窗口不足或边界错误')
         for domain, names in (('features', self.windows), ('masks', self.mask_windows)):
