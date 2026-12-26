@@ -473,7 +473,7 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
-        label_variant='yeojohnson',  # zscore / yeojohnson
+        label_variant='zscore',  # zscore / yeojohnson
         candidate_workers=1,
         name='sjk_lightgbm',  # 原入口输出名称
         valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
