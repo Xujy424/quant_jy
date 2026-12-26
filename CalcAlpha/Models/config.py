@@ -29,7 +29,7 @@ class Config:
     # 数据与实验
     data_dir: Path = ROOT / 'transformer_gat_marketstate_prepared'
     output: Path = Path(__file__).resolve().parent / 'outputs'
-    models: tuple = ('gru_base', 'mlp', 'cross_transformer')   # 'base', 'concat', 'film', 'moe', 'gru_base', 'gru_state', 'mlp'
+    models: tuple = ('gru_base', 'mlp', 'cross_transformer', 'film', 'moe')   # 'base', 'concat', 'film', 'moe', 'gru_base', 'gru_state', 'mlp'
     horizon: int = 1
     label_variant: str = 'zscore'  # zscore / mad / asinh / yeojohnson
     save: bool = True  # 将拼接后的样本外预测写入 factor_pool
