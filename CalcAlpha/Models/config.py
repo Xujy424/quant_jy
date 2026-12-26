@@ -29,7 +29,7 @@ class Config:
     # 数据与实验
     data_dir: Path = ROOT / 'transformer_gat_marketstate_prepared'
     output: Path = Path(__file__).resolve().parent / 'outputs'
-    models: tuple = ('base', 'concat', 'film', 'moe', 'gru_base', 'gru_state', 'mlp')
+    models: tuple = ('gru_base', 'mlp')   # 'base', 'concat', 'film', 'moe', 'gru_base', 'gru_state', 'mlp'
     horizon: int = 1
     label_variant: str = 'yeojohnson'  # zscore / mad / asinh / yeojohnson
     lookback: int = 60
