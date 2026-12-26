@@ -4,9 +4,13 @@ from .gru import ResidualGRU
 from .mlp import MLP
 from .hybrid_film import HybridFiLM
 from .hybrid_moe import HybridMoE
+from .cross_transformer import CrossTransformer
 
 
 def input_spec(name, lookback):
+    if name == 'cross_transformer':
+        return dict(windows={'pv': lookback, 'fund': lookback},
+                    masks={'pv': lookback, 'fund': lookback})
     if name in ('linear', 'mlp', 'lasso', 'lightgbm'):
         return dict(windows={'pv': 1, 'fund': 1})
     if name in ('gru_base', 'gru_state'):
@@ -23,6 +27,8 @@ def input_spec(name, lookback):
 
 
 def build_model(name, dims, cfg):
+    if name == 'cross_transformer':
+        return CrossTransformer(dims, cfg)
     if name == 'mlp':
         return MLP(dims, cfg)
     if name in ('gru_base', 'gru_state'):
