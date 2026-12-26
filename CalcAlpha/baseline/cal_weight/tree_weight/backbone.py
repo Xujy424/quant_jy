@@ -194,7 +194,8 @@ class SharedSamples:
 
 
 def prepare_shared(folder, signal, returns, stock_valid, windows,
-                   lag, min_cov, winsor, prepare_workers, prepare=None, context=None):
+                   lag, min_cov, winsor, prepare_workers, prepare=None, context=None,
+                   *, label_variant='zscore'):
     """默认缓存 X/Y；自定义 prepare 还可附带逐样本验证信息。"""
     folder = Path(folder)
     needed = np.zeros(len(signal), dtype=bool)
@@ -206,7 +207,8 @@ def prepare_shared(folder, signal, returns, stock_valid, windows,
     if not custom:
         prepare = partial(prepare_day, signal=signal, returns=returns,
                           stock_valid=stock_valid, encode=encode_day, lag=lag,
-                          min_cov=min_cov, winsor=winsor, compact=True)
+                          min_cov=min_cov, winsor=winsor, compact=True,
+                          label_variant=label_variant)
     mark = perf_counter()
     print(f'shared_prepare: {len(days)} days, '
           f'X/Y cache upper bound={len(days)*signal.shape[2]*(signal.shape[1]+1)*4/2**30:.2f}GiB',
@@ -257,7 +259,8 @@ def run_gpu_block(device, fit_model, dates, signal_spec, folder, windows,
 def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
              lag, min_cov, winsor, name, valid_metric, refit, output_dir,
              prepare_workers=4, gpu_devices=None, cache_dir=None, *,
-             data=None, history_start=0, prepare=None, context=None, predict_window=None):
+             data=None, history_start=0, prepare=None, context=None, predict_window=None,
+             label_variant='zscore'):
     """通用滚动训练；默认路径不变，自定义数据及预测可复用共享缓存。"""
     if prepare_workers < 1:
         raise ValueError('prepare_workers 必须为正整数')
@@ -273,7 +276,8 @@ def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
     if not devices and prepare is None and context is None and history_start == 0:
         cached = rolling_cache(
             signal, returns, stock_valid, encode_day, train_days, valid_days,
-            test_days, lag, min_cov, winsor, compact=True, prepare_workers=prepare_workers
+            test_days, lag, min_cov, winsor, compact=True, prepare_workers=prepare_workers,
+            label_variant=label_variant
         )
         results = [run_windows(
             fit_model, dates, signal, stock_valid, cached,
@@ -286,7 +290,8 @@ def run_tree(fit_model, source, data_root, train_days, valid_days, test_days,
             Path(cache_dir).mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix='tree_samples_', dir=cache_dir) as folder:
             prepare_shared(folder, signal, returns, stock_valid, windows,
-                           lag, min_cov, winsor, prepare_workers, prepare, context)
+                           lag, min_cov, winsor, prepare_workers, prepare, context,
+                           label_variant=label_variant)
             spec = (str(signal.filename), signal.dtype.str, signal.shape, signal.offset)
             if not devices:
                 results = [run_gpu_block(None, fit_model, dates, spec, folder, windows,

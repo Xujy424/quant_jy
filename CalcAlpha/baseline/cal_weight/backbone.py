@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import numpy as np
 import pandas as pd
+from scipy.stats import yeojohnson
 
 from CalcAlpha.baseline.data_utils import (
     ROOT, DATA_ROOT, load_signal, load_binary, load_stock_valid
@@ -31,7 +32,7 @@ def row_quantiles(z, counts, winsor):
 
 
 def process_features(raw, universe, min_cov=.1,
-                     winsor=(.01, .99), raw_y=None, compact=False):
+                     winsor=(.01, .99), raw_y=None, compact=False, *, label_variant='zscore'):
     """共同截面筛选、因子覆盖率筛选、去极值及标准化。"""
     eligible = np.asarray(universe, dtype=bool).copy()
     if raw_y is not None:
@@ -72,6 +73,11 @@ def process_features(raw, universe, min_cov=.1,
         y -= y.mean()
         sd = y.std()
         y = y / sd if np.isfinite(sd) and sd > 0 else None
+        if y is not None and label_variant == 'yeojohnson':
+            y = yeojohnson(y, lmbda=0.5)
+            y -= y.mean()
+            sd = y.std()
+            y = y / sd if sd > 1e-8 else np.zeros_like(y)
 
     return x, y, eligible
 
@@ -108,23 +114,25 @@ def rolling_windows(T, train_days, valid_days, test_days, lag):
         yield a, b, c, d, ts, min(T, ts+test_days)
 
 
-def prepare_day(t, signal, returns, stock_valid, encode, lag, min_cov, winsor, compact):
+def prepare_day(t, signal, returns, stock_valid, encode, lag, min_cov, winsor, compact,
+                *, label_variant='zscore'):
     x, y, eligible = process_features(
         signal[t], stock_valid[t], min_cov, winsor,
-        raw_y=returns[t+lag], compact=compact
+        raw_y=returns[t+lag], compact=compact, label_variant=label_variant
     )
     return t, None if y is None else encode(x if compact else x[:, eligible], y)
 
 
 def rolling_cache(signal, returns, stock_valid, encode,
                   train_days, valid_days, test_days, lag, min_cov, winsor,
-                  compact=False, prepare_workers=1):
+                  compact=False, prepare_workers=1, *, label_variant='zscore'):
     """滚动复用历史缓存，只并行计算新增截面。"""
     if prepare_workers < 1:
         raise ValueError('prepare_workers 必须为正整数')
     prepare = partial(prepare_day, signal=signal, returns=returns,
                       stock_valid=stock_valid, encode=encode, lag=lag,
-                      min_cov=min_cov, winsor=winsor, compact=compact)
+                      min_cov=min_cov, winsor=winsor, compact=compact,
+                      label_variant=label_variant)
     cache = {}
     executor = (ThreadPoolExecutor(max_workers=prepare_workers)
                 if prepare_workers > 1 else nullcontext(None))

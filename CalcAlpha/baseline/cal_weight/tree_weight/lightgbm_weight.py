@@ -397,7 +397,7 @@ def calculate_weight(
         valid_metric=None,
         early_stopping_rounds=10,
         output_dir='.', prepare_workers=4, candidate_workers=1,
-        gpu_devices=None, cache_dir=None, tree_stats=False
+        gpu_devices=None, cache_dir=None, tree_stats=False, *, label_variant='zscore'
     ):
 
     base = dict(
@@ -464,7 +464,8 @@ def calculate_weight(
                       min_cov=min_N_coverage)
         return run_tree(fit, source, data_root, train_days, valid_days, test_days,
                         lag, min_N_coverage, winsor, name, valid_metric, refit,
-                        output_dir, prepare_workers, gpu_devices, cache_dir)
+                        output_dir, prepare_workers, gpu_devices, cache_dir,
+                        label_variant=label_variant)
 
 
 if __name__ == '__main__':
@@ -472,6 +473,7 @@ if __name__ == '__main__':
     os.environ.setdefault('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '4')
     calculate_weight(
+        label_variant='yeojohnson',  # zscore / yeojohnson
         candidate_workers=1,
         name='sjk_lightgbm',  # 原入口输出名称
         valid_metric=None,       # 默认跟随 objective；也可显式传入同名指标
