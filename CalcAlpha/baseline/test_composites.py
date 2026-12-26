@@ -82,4 +82,4 @@ def run(names=('sjk_equal', 'sjk_icir'), source=ROOT, output='outputs/sjk',
 
 
 if __name__ == '__main__':
-    run(names='sjk_resid_lightgbm_union')
+    run(names='sjk_lightgbm')

@@ -18,9 +18,9 @@ class FixedSplit:
 class RollingSplit:
     first_test: str = '2021-01-01'
     test_end: str = '2024-12-31'
-    train_days: int = 504
-    valid_days: int = 42
-    test_days: int = 21
+    train_days: int = 252*3
+    valid_days: int = 252
+    test_days: int = 252
     mode: str = field(default='rolling', init=False)
 
 
@@ -31,17 +31,17 @@ class Config:
     output: Path = Path(__file__).resolve().parent / 'outputs'
     models: tuple = ('base', 'concat', 'film', 'moe', 'gru_base', 'gru_state', 'mlp')
     horizon: int = 1
-    label_variant: str = 'zscore'  # zscore / mad / asinh / yeojohnson
+    label_variant: str = 'yeojohnson'  # zscore / mad / asinh / yeojohnson
     lookback: int = 60
     split: FixedSplit | RollingSplit = field(default_factory=RollingSplit)
     # 滚动模式：将上一行的 FixedSplit 改为 RollingSplit
 
     # 模型
-    hidden: int = 256
+    hidden: int = 64
     heads: int = 4
-    layers: int = 3
+    layers: int = 2
     gat_layers: int = 1
-    dropout: float = .3
+    dropout: float = .5
 
     # 优化目标：普通损失名称，或 model（模型自定义损失）
     loss: str | dict = 'ccc'
@@ -52,7 +52,7 @@ class Config:
 
     # 优化器与学习率调度（仅 PyTorch 模型）
     optimizer: str = 'adamw'
-    scheduler: str | None = 'plateau'  # None：固定学习率
+    scheduler: str | None = None  # None：固定学习率  'plateau'
     scheduler_params: dict = field(default_factory=lambda: dict(
         factor=.5, patience=2, threshold=1e-5,
         threshold_mode='abs', min_lr=1e-6,
@@ -61,8 +61,8 @@ class Config:
     # 训练
     epochs: int = 50
     patience: int = 6
-    lr: float = 1e-3
-    weight_decay: float = 1e-4
+    lr: float = 1e-4
+    weight_decay: float = 0.05
     accum: int = 4
     seed: int = 42
     device: str = 'auto'

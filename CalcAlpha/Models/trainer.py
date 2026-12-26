@@ -127,8 +127,10 @@ def valid_loss(model, loader, cfg, device):
 
 def build_optimizer(model, cfg):
     """统一构建优化器，学习率及权重衰减由 Config 控制。"""
-    optimizers = {'adamw': torch.optim.AdamW, 'adam': torch.optim.Adam,
-                  'sgd': torch.optim.SGD}
+    optimizers = {
+        'adamw': torch.optim.AdamW, 
+        'adam': torch.optim.Adam,
+        'sgd': torch.optim.SGD}
     return optimizers[cfg.optimizer](model.parameters(), lr=cfg.lr,
                                      weight_decay=cfg.weight_decay)
 
