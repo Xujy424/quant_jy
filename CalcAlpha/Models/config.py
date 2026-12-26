@@ -18,7 +18,7 @@ class FixedSplit:
 class RollingSplit:
     first_test: str = '2021-01-01'
     test_end: str = '2024-12-31'
-    train_days: int = 252*3
+    train_days: int = 252*4
     valid_days: int = 252
     test_days: int = 252
     mode: str = field(default='rolling', init=False)
