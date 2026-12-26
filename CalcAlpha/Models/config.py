@@ -31,7 +31,7 @@ class Config:
     output: Path = Path(__file__).resolve().parent / 'outputs'
     models: tuple = ('gru_base', 'mlp', 'cross_transformer')   # 'base', 'concat', 'film', 'moe', 'gru_base', 'gru_state', 'mlp'
     horizon: int = 1
-    label_variant: str = 'mad'  # zscore / mad / asinh / yeojohnson
+    label_variant: str = 'zscore'  # zscore / mad / asinh / yeojohnson
     save: bool = False  # 将拼接后的样本外预测写入 factor_pool
     lookback: int = 60
     split: FixedSplit | RollingSplit = field(default_factory=RollingSplit)
