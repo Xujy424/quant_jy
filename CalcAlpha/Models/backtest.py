@@ -1,5 +1,10 @@
 """最终 Alpha 的统一 1 日 VWAP 回测；修改顶部配置后直接运行。"""
 from pathlib import Path
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 import numpy as np
 import pandas as pd
 import matplotlib
@@ -10,9 +15,9 @@ from config import ROOT, Config
 from data.prepare import load_dates, load_ticks
 
 # 数据与回测设置：fixed 或 rolling；默认所有已完成预测的模型。
-MODE = 'fixed'
-MODELS_DIR = Config().output / MODE
-OUTPUT = Config().output / f'backtest_{MODE}_1d'
+MODE = Config().split.mode
+MODELS_DIR = Config().output / MODE / Config().label_variant
+OUTPUT = Config().output / f'backtest_{MODE}_1d' / Config().label_variant
 START, END = None, None  # 信号日期，None 表示全部共同样本外日期
 GROUPS = 10
 
@@ -149,6 +154,19 @@ def run(root=ROOT, models_dir=MODELS_DIR, output=OUTPUT, start=START, end=END, g
         perf.index.name = 'portfolio'
         perfs.append(perf.reset_index().assign(model=model))
         stats = daily[['ic', 'rankic']]
+        yearly = []
+        for year, r in returns.groupby(returns.index.year):
+            row = performance(r, turnover.loc[r.index])
+            s = stats.loc[r.index]
+            mean_y, std_y = s.mean(), s.std().replace(0, np.nan)
+            row = row.assign(year=year, IC=mean_y.ic, RankIC=mean_y.rankic,
+                             ICIR=mean_y.ic/std_y.ic, RankICIR=mean_y.rankic/std_y.rankic,
+                             backtest_days=len(r))
+            yearly.append(row.rename_axis('portfolio').reset_index())
+        yearly = pd.concat(yearly, ignore_index=True)
+        yearly.to_csv(p/'yearly.csv', index=False)
+        print(f'\n{model}: yearly performance')
+        print(yearly[yearly.portfolio.isin(['LongShort', f'G{groups}'])].to_string(index=False))
         mean, std = stats.mean(), stats.std().replace(0, np.nan)
         summaries.append(dict(model=model, IC=mean.ic, RankIC=mean.rankic, ICIR=mean.ic/std.ic,
                               RankICIR=mean.rankic/std.rankic, evaluated_days=int(daily.rankic.notna().sum()),
