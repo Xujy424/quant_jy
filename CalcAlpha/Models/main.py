@@ -1,5 +1,11 @@
 """统一固定/滚动实验入口；仅修改 Config 即可切换。"""
 from dataclasses import replace
+from pathlib import Path
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 import torch
 import pandas as pd
 from config import Config, FixedSplit, RollingSplit
@@ -94,7 +100,9 @@ def run(cfg):
                 ))
                 pd.DataFrame(rows).to_csv(out/'windows.csv', index=False)
         extra = {'windows': len(splits)} if rolling else best
-        results.append(dict(model=name, **save_results(out, data, predictions, model, extra)))
+        factor_name = f'sjk_{name}_{c.split.mode}_{c.label_variant}_{c.horizon}d' if c.save else None
+        results.append(dict(model=name, **save_results(
+            out, data, predictions, model, extra, factor_name=factor_name)))
         del model, data
     # 多模型串行才写公共汇总；独立进程各自保存 metrics.csv，避免覆盖。
     if len(results) > 1:

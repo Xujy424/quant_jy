@@ -207,14 +207,19 @@ def write_config(out, cfg, name, data):
     (out/'config.json').write_text(json.dumps(settings, default=str, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
-def save_results(out, data, predictions, model, extra=None):
+def save_results(out, data, predictions, model, extra=None, *, factor_name=None):
     """拼接无重叠样本外预测，保留训练摘要；收益及 IC 交给 backtest。"""
     ix = np.concatenate([p[0] for p in predictions])
     if np.any(np.diff(ix) != 1):
         raise ValueError('测试日期有重复或断档')
-    np.save(out/'alpha.npy', np.concatenate([p[1] for p in predictions]))
+    alpha = np.concatenate([p[1] for p in predictions])
+    np.save(out/'alpha.npy', alpha)
     np.save(out/'alpha_dates.npy', data.dates[ix])
     np.save(out/'alpha_ticks.npy', data.ticks)
+    if factor_name is not None:
+        from CalcAlpha.baseline.data_utils import save_factor
+        path = save_factor(factor_name, data.dates[ix], data.ticks, alpha)
+        print(f'factor_pool: {path}', flush=True)
     result = dict(parameters=sum(p.numel() for p in model.parameters()) if isinstance(model, nn.Module) else None,
                   predicted_days=len(ix))
     result.update(extra or {})
