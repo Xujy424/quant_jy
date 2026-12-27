@@ -44,6 +44,11 @@ def make_splits(data, split):
         yield data.split(start, valid, test, stop)
     elif isinstance(split, RollingSplit):
         first = data.boundary(split.first_test)
+        for domain, names in (('features', data.windows), ('masks', data.mask_windows)):
+            for name in names:
+                fit_end = data.meta[domain][name].get('fit_end')
+                if fit_end:
+                    first = max(first, data.boundary(fit_end, 'right') + split.valid_days + data.horizon)
         if first >= stop or first < split.train_days + split.valid_days + 2 * data.horizon or min(split.train_days, split.valid_days, split.test_days) < 1:
             raise ValueError('滚动窗口长度或测试区间错误')
         for test in range(first, stop, split.test_days):
