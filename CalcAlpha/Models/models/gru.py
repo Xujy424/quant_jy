@@ -26,11 +26,6 @@ class ResidualGRU(nn.Module):
             x_pv, x_fund = x_pv.unsqueeze(1), x_fund.unsqueeze(1)
         padding = ~(valid.unsqueeze(1) if valid.ndim == 1 else valid)
 
-        # 每个时间步除以窗口最后一天；近零分母以1替代，避免除零。
-        pv_last, fund_last = x_pv[:, -1:, :], x_fund[:, -1:, :]
-        x_pv = x_pv / torch.where(pv_last.abs() < 1e-3, 1., pv_last)
-        x_fund = x_fund / torch.where(fund_last.abs() < 1e-3, 1., fund_last)
-
         h = self.pv_proj(x_pv) + self.fund_proj(x_fund)
         if self.state_proj is not None:
             state = x['state']
