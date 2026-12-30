@@ -93,8 +93,11 @@ def run(cfg, tasks=None):
             if not torch.cuda.is_available():
                 raise ValueError(f'CUDA unavailable: {device}')
             index = device.index if device.index is not None else torch.cuda.current_device()
-            if not 0 <= index < torch.cuda.device_count() or index in gpu_devices:
-                raise ValueError(f'GPU unavailable or assigned twice: {device}')
+            if not 0 <= index < torch.cuda.device_count():
+                raise ValueError(f'{device} 不存在：当前可见 GPU 数量为 {torch.cuda.device_count()}，'
+                                 '编号从 0 开始；请修改文件底部 tasks 的 device')
+            if index in gpu_devices:
+                raise ValueError(f'{device} 被多个模型重复分配；并行模型需要不同 GPU')
             gpu_devices.add(index)
             device = torch.device('cuda', index)
         loss = cfg.loss[name] if isinstance(cfg.loss, dict) else cfg.loss
@@ -243,7 +246,8 @@ def make_config():
 
 if __name__ == '__main__':
     # 实验参数在上面的 make_config 中显式填写，只需维护这一个入口文件。
-    # 取消注释即可多卡并行；不同 GPU 共用 CPU 读取和有上限的预取缓冲。
+    # 一个 main 启动所有模型，共享 CPU dataset，每个模型独占一张 GPU。
+    # 填写当前进程可见的 GPU 编号；CUDA_VISIBLE_DEVICES 会重新映射编号。
     run(
         cfg=make_config(),
         tasks=[
