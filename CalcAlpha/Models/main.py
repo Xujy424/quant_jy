@@ -253,5 +253,6 @@ if __name__ == '__main__':
             {'model': 'concat', 'device': 'cuda:4'},
             {'model': 'gru_base', 'device': 'cuda:5'},
             {'model': 'cross_transformer', 'device': 'cuda:6'},
+            {'model': 'mlp', 'device': 'cuda:7'},
         ],
     )
