@@ -13,6 +13,7 @@ if not __package__:
 from CalcAlpha.baseline.cal_weight.backbone import process_features as baseline_features
 from CalcAlpha.baseline.data_utils import load_binary, load_stock_valid
 from SingleFactorTest.base.factorbase import BARRA_FIELDS, FactorBase
+from GetData import DataPool
 
 
 # 路径与参数
@@ -212,24 +213,27 @@ def process_monitor(dates, local_dates, k, date_idx):
 
 def process_style_returns(local_dates, k):
     """复用截面 WLS：用 t-1 日暴露解释 t 日收盘收益，得到十个风格收益。"""
-    ticks = np.load(LOCAL_TICKS, allow_pickle=True).astype(str)
-    dates = pd.DatetimeIndex(local_dates[:k])
+    # DataPool 根据 axis 和文件大小识别存储形状、dtype，不假定 Barra 为 float32。
+    with DataPool(LOCAL_ROOT, asset='stock') as data:
+        dates = pd.DatetimeIndex(data.axis.trade_dates)
+        ticks = pd.Index(data.axis.ticks)
 
-    def read(field):
-        values = mmap(LOCAL_ROOT / 'stock' / f'{field}.bin', '<f4',
-                      (len(local_dates), len(ticks)))[:k]
-        return pd.DataFrame(values, index=dates, columns=ticks, copy=False)
+        def read(field):
+            values = data.read(field, dates[-1], dates[0], copy=False)
+            return pd.DataFrame(values, index=dates, columns=ticks, copy=False)
 
-    base = FactorBase('market_style_returns')
-    base.dates = dates
-    base.pct = read('d_essentials/pct') * .01  # 原始涨跌幅为百分数，转换成小数
-    base.fields = {
-        'barra': {name: read(field) for name, field in BARRA_FIELDS.items()},
-        'industry': read('industry/industry'),
-        'market_cap': read('d_essentials/circ_mv'),
-    }
-    print('计算十个风格因子日收益（截面 WLS）...', flush=True)
-    return base.cal_barra_ret()  # 保持收益实现日，不 shift(-1)
+        base = FactorBase('market_style_returns')
+        base.dates = dates
+        base.pct = read('d_essentials/pct') * .01  # 百分数转换为小数
+        base.fields = {
+            'barra': {name: read(field) for name, field in BARRA_FIELDS.items()},
+            'industry': read('industry/industry'),
+            'market_cap': read('d_essentials/circ_mv'),
+        }
+        print('计算十个风格因子日收益（截面 WLS）...', flush=True)
+        result = base.cal_barra_ret()  # 保持收益实现日，不 shift(-1)
+    # 市场状态为 [日期,10]，不带股票轴；先对齐 monitor 日期，再由 date_idx 对齐 signal。
+    return result.reindex(pd.DatetimeIndex(local_dates[:k]))
 
 
 def save_groups(out, name, categories, active, valid):
