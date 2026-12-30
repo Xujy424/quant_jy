@@ -40,19 +40,117 @@ python CalcAlpha/Models/main.py
 
 输出目录必须不存在，脚本不会覆盖已有目录。完整运行结束才写入 `metadata.json`；中途失败的目录不能作为完整训练数据使用。
 
-主要产物：
+### 数据 shape 与索引
 
-| 数据 | 形状或含义 |
-| --- | --- |
-| `dates.npy`、`ticks.npy`、`stock_ids.npy` | 公共日期和股票索引 |
-| `pv.npy`、`fund.npy` | `[T,N,K+1]`，标准化因子及附加覆盖率列 |
-| `*_factor_coverage.npy` | 每日各因子覆盖率，供训练期筛选 |
-| `industry.npy` | `[T,N]` 行业编码，缺失为 -1 |
-| `industry_fund_groups_*` | 基本面有效股票的行业分组，索引相对每日 active 截面 |
-| `state.npy` | `[T,S]` 市场状态，每日全市场一组特征，无股票轴 |
-| `label_1d.npy` 或 `label_5d.npy` | 下一交易日对应的持有期收益，经过截面处理 |
-| `active.npy`、`*_valid.npy` | 股票池及各输入域有效性掩码 |
-| `metadata.json` | 特征、标签、掩码、处理参数和筛选截止日期 |
+记 `T` 为有效 signal 日期数，`N` 为紧凑股票轴长度，`F_pv` / `F_fund` 为两类输入因子数（不含覆盖率），`S` 为通过覆盖率筛选的状态数。具体 shape 如下：
+
+| 文件 | shape / dtype | 说明 |
+| --- | --- | --- |
+| `dates.npy` | `[T] / datetime64[D]` | 严格递增交易日 |
+| `ticks.npy` | `[N] / string` | 股票代码，定义紧凑股票轴顺序 |
+| `stock_ids.npy` | `[N] / int64` | 紧凑轴编号 `0..N-1` |
+| `pv.npy` | `[T,N,F_pv+1] / float32` | 最后一列是每只股票当日量价有效因子比例 |
+| `fund.npy` | `[T,N,F_fund+1] / float32` | 最后一列是每只股票当日基本面有效因子比例 |
+| `pv_factor_coverage.npy` | `[T,F_pv] / float32` | 每个量价因子在当日 active 股票中的覆盖率 |
+| `fund_factor_coverage.npy` | `[T,F_fund] / float32` | 每个基本面因子的当日覆盖率 |
+| `industry.npy` | `[T,N] / int32` | 行业编码，缺失为 -1，0 是有效编码 |
+| `state.npy` | `[T,S] / float32` | 每日全市场状态向量，无股票轴 |
+| `label_1d.npy` / `label_5d.npy` | `[T,N] / float32` | 截面处理后的收益，无效元素为 NaN |
+| `active.npy`、`*_valid.npy` | `[T,N] / bool` | 预测股票池及各输入域有效掩码 |
+
+例如 `pv[t,n,k]` 对应 `dates[t]`、`ticks[n]` 和 `metadata.features.pv.names[k]`。`state[t,s]` 对应 `dates[t]` 与状态列名，不复制到每只股票。原始本地股票数据先按自己的 axis 计算风格收益等状态量，之后才将 `[日期,S]` 按日期对齐 signal。
+
+每个滚动训练窗口还会根据训练期覆盖率筛选 `pv` / `fund` 因子列，附加 coverage 列始终保留，因此实际输入宽度可能随窗口变化。prepared 文件中的缺失特征虽填 0，仍要结合 valid mask 理解；0 不保证代表原始观测有效。`active` 不要求未来标签有效，训练时再按有限标签筛样本。
+
+### 行业分组文件
+
+行业分组采用变长拼接格式，而不是 `[T,N]` 矩阵：
+
+| 文件 | shape | 说明 |
+| --- | --- | --- |
+| `industry_fund_groups_indices.npy` | `[M] / int64` | 所有日期、所有行业组的节点编号拼接 |
+| `industry_fund_groups_group_ptr.npy` | `[G+1] / int64` | 每个行业组在 indices 中的边界 |
+| `industry_fund_groups_day_ptr.npy` | `[T+1] / int64` | 每天所含行业组在 group_ptr 中的边界 |
+
+节点编号相对当天 `active[t]` 为真的股票列表。要恢复紧凑全局股票编号，可用 `active_global = np.flatnonzero(active[t])`，再取 `active_global[indices[group_ptr[g]:group_ptr[g+1]]]`。`M` 是节点总数，`G` 是所有日期行业组数。
+
+### metadata.json 示例
+
+metadata 不重复存储 shape 和 dtype（由 NPY 文件头定义），而是说明文件路径、列顺序、数据作用域和准备流程。以下是结构示例，列名和路径仅作说明；实际 state 名单还包含筛选后保留的其他市场指标。
+
+```json
+{
+  "features": {
+    "pv": {
+      "file": "pv.npy",
+      "scope": "stock",
+      "names": ["example_factor", "coverage"],
+      "factor_coverage": "pv_factor_coverage.npy",
+      "processing": {
+        "zscore": true,
+        "winsor": [0.01, 0.99],
+        "min_N_coverage": 0.1,
+        "min_count": 2,
+        "fillna": 0,
+        "label_horizon": 1
+      }
+    },
+    "industry": {
+      "file": "industry.npy",
+      "scope": "stock",
+      "source": "/data/local/stock/industry/industry.bin",
+      "processing": {"missing": -1, "alignment": "signal_date_and_tick"}
+    },
+    "industry_fund_groups": {
+      "file": "industry_fund_groups",
+      "scope": "cross_section",
+      "layout": "groups",
+      "processing": {"category": "industry", "valid": "fund", "index": "active_relative"}
+    },
+    "state": {
+      "file": "state.npy",
+      "scope": "market",
+      "names": ["risk/realized_volatility", "style_return/beta"],
+      "fit_end": "2019-12-31",
+      "source": "/data/local/median_variables/monitor",
+      "style_return_sources": {"beta": "/data/local/stock/barra/beta.bin"},
+      "processing": {
+        "lag": 0,
+        "window": 252,
+        "min_periods": 60,
+        "clip": 5.0,
+        "coverage": 0.95,
+        "max_gap": 20,
+        "style_returns": {
+          "method": "FactorBase.cal_barra_ret",
+          "return_field": "d_essentials/pct",
+          "exposure_lag": 1,
+          "return_lag": 0
+        }
+      }
+    }
+  },
+  "labels": {
+    "1": {
+      "file": "label_1d.npy",
+      "execution_lag": 1,
+      "normalization": "cross_section_zscore",
+      "winsor": [0.01, 0.99],
+      "source": "/data/input/vwap_ret.bin",
+      "universe": "tradable_t_and_finite_y_and_any_finite_raw_x",
+      "invalid_return": "nonfinite"
+    }
+  },
+  "masks": {
+    "pv": {"file": "pv_valid.npy", "scope": "stock"},
+    "fund": {"file": "fund_valid.npy", "scope": "stock"},
+    "active": {"file": "active.npy", "scope": "stock"},
+    "pv_fund": {"file": "pv_fund_valid.npy", "scope": "stock"}
+  }
+}
+```
+
+`scope=stock` 表示带股票轴的密集数据；`scope=market` 表示 `[T,S]` 市场向量；`scope=cross_section` 且 `layout=groups` 表示变长分组。`names` 与密集数组最后一维逐列对应。`fit_end` 记录准备期筛选数据截止时间，Dataset 会检查它没有晚于训练边界。`source` 字段只记录来源，不要求训练时重新读取原始文件。
 
 市场状态包括资金流、风险、风格监控指标、指数趋势和 **10 个风格因子日收益**：
 
