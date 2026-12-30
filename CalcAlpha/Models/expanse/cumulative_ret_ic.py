@@ -94,7 +94,7 @@ def plot_returns(returns, benchmark, output):
         ax.axhline(0, color="grey", linewidth=.5)
         ax.grid(alpha=.2)
     fig.suptitle("Compounded next-day VWAP returns; no transaction costs")
-    fig.savefig(output / "cumulative_ret.png", dpi=160)
+    fig.savefig(output / "model_cumulative_ret.png", dpi=160)
     plt.close(fig)
 
 
@@ -136,7 +136,7 @@ def plot_ic(monthly_ic, monthly_rankic, output):
                     color="white" if abs(value) > limit * .65 else "black")
     fig.colorbar(im, ax=axes.tolist(), fraction=.02, pad=.01, label="Monthly mean correlation")
     fig.suptitle("Monthly IC / RankIC; grey = no valid observations")
-    fig.savefig(output / "ic.png", dpi=160)
+    fig.savefig(output / "model_ic.png", dpi=160)
     plt.close(fig)
 
 
@@ -207,9 +207,18 @@ def run(names, source, data_root, output, start=None, end=None,
 if __name__ == "__main__":
     run(
         names={
+            "equal": "sjk_equal",
+            "icir": "sjk_icir",
             "elastic_net": "sjk_elastic_net",
             "lightgbm": "sjk_lightgbm",
             "mlp": "sjk_mlp_rolling_zscore_1d",
+            "gru_base": "sjk_gru_base_rolling_zscore_1d",
+            "cross_transformer": "sjk_cross_transformer_rolling_zscore_1d",
+            "transformer_gat": "sjk_base_rolling_zscore_1d",
+            # "moe": "sjk_moe_rolling_zscore_1d",
+            # "film": "sjk_film_rolling_zscore_1d",
+            # "concat": "sjk_concat_rolling_zscore_1d",
+            # "base": "sjk_base_rolling_zscore_1d",
         },
         source=DATA_ROOT / "stock/model_input/sjk",
         data_root=DATA_ROOT,

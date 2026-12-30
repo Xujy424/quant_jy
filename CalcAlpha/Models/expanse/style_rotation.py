@@ -287,8 +287,9 @@ if __name__ == "__main__":
     run(
         names={
             "moe": "sjk_moe_rolling_zscore_1d",
-            # "mlp": "sjk_mlp_rolling_zscore_1d",
-            # "film": "sjk_film_rolling_zscore_1d",
+            "film": "sjk_film_rolling_zscore_1d",
+            "concat": "sjk_concat_rolling_zscore_1d",
+            "base": "sjk_base_rolling_zscore_1d",
         },
         window=62,  # 回归长度和展示间隔；滞后一期也对应此交易日数
         start="2021-01-01",

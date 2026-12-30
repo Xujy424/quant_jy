@@ -6,14 +6,14 @@ import numpy as np
 
 
 MODELS = (
-    #'sjk_moe_rolling_zscore_1d',
-    #'sjk_film_rolling_zscore_1d',
-    'sjk_cross_transformer_rolling_zscore_1d',
-    'sjk_mlp_rolling_zscore_1d',
-    'sjk_lightgbm',
-    'sjk_elastic_net',
-    'sjk_base_rolling_zscore_1d',
-    'sjk_gru_base_rolling_zscore_1d'
+    "sjk_equal",
+    'sjk_icir',
+    "sjk_elastic_net",
+    "sjk_lightgbm",
+    "sjk_mlp_rolling_zscore_1d",
+    "sjk_gru_base_rolling_zscore_1d",
+    "sjk_cross_transformer_rolling_zscore_1d",
+    "sjk_base_rolling_zscore_1d",
 )
 
 
