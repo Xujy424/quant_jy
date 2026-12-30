@@ -145,7 +145,7 @@ def run(cfg, tasks=None):
             write_config(state['root'], state['cfg'], state['name'], view)
         print(f'shared window={number}/{len(splits)} models={len(planned)} '
               f'train/valid/test={[len(x) for x in split]} longest_history={data.lookback}', flush=True)
-        outputs = run_shared_window(planned, data, split, cfg)
+        outputs = run_shared_window(planned, data, split, cfg, window=f'{number}/{len(splits)}')
         for state in planned:
             best, prediction = outputs[state['name']]
             state['predictions'].append(prediction)

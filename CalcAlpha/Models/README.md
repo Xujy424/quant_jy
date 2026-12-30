@@ -1,0 +1,176 @@
+# Models：股票预测与市场状态建模
+
+本目录负责离线数据准备、模型训练、样本外预测和研究分析。实验参数在 Python 文件中显式填写，不需要命令行参数。
+
+训练入口是 `main.py`：**一个进程启动多个模型，共享 CPU 数据集和数据块，每张 GPU 运行一个模型**。模型各自维护优化器、最佳权重和早停状态，按训练、验证、预测阶段同步。
+
+## 目录
+
+| 文件或目录 | 功能 |
+| --- | --- |
+| `main.py` | 实验配置、多卡任务分配、时间切分和训练调度 |
+| `config.py` | `Config`、固定切分和滚动切分参数定义 |
+| `dataset.py` | mmap 数据读取、训练期因子筛选、时间边界检查 |
+| `dataloader.py` | 日期块读取、共享 CPU 缓冲、设备侧取数 |
+| `trainer.py` | 损失计算、训练、早停、预测与结果保存 |
+| `losses.py` | CCC、IC、排序和点预测损失 |
+| `models/` | 模型实现；`__init__.py` 声明各模型输入需求 |
+| `data/prepare_style_rotation.py` | 生成特征、标签、掩码、行业分组和市场状态 |
+| `data/prepare_labels.py` | 在已有 prepared 数据上生成其他标签变换版本 |
+| `expanse/cumulative_ret_ic.py` | 月均 IC / RankIC 和累计收益图 |
+| `expanse/style_rotation.py` | 风格收益、回归暴露和滞后截面相关性分析 |
+| `expanse/mean_predictions.py` | 对配置的已有预测文件取均值 |
+
+## 运行顺序
+
+从项目根目录执行，先编辑各脚本内的路径与参数：
+
+```bash
+python CalcAlpha/Models/data/prepare_style_rotation.py
+# 需要其他标签版本时再运行：
+python CalcAlpha/Models/data/prepare_labels.py
+python CalcAlpha/Models/main.py
+```
+
+当前依赖项目内的 `CalcAlpha.baseline`、`GetData`、`SingleFactorTest`，以及 NumPy、pandas、PyTorch、SciPy、Matplotlib 等模块。模型训练不需要重新准备每个模型独立的数据副本。
+
+## 数据准备
+
+编辑 `data/prepare_style_rotation.py` 顶部的 `LOCAL_ROOT`、`ROOT`、`OUTPUT` 和 `LABEL_HORIZON`。prepared 目录由 `OUTPUT` 指定，训练时将 `data_dir` 指向该目录。
+
+输出目录必须不存在，脚本不会覆盖已有目录。完整运行结束才写入 `metadata.json`；中途失败的目录不能作为完整训练数据使用。
+
+主要产物：
+
+| 数据 | 形状或含义 |
+| --- | --- |
+| `dates.npy`、`ticks.npy`、`stock_ids.npy` | 公共日期和股票索引 |
+| `pv.npy`、`fund.npy` | `[T,N,K+1]`，标准化因子及附加覆盖率列 |
+| `*_factor_coverage.npy` | 每日各因子覆盖率，供训练期筛选 |
+| `industry.npy` | `[T,N]` 行业编码，缺失为 -1 |
+| `industry_fund_groups_*` | 基本面有效股票的行业分组，索引相对每日 active 截面 |
+| `state.npy` | `[T,S]` 市场状态，每日全市场一组特征，无股票轴 |
+| `label_1d.npy` 或 `label_5d.npy` | 下一交易日对应的持有期收益，经过截面处理 |
+| `active.npy`、`*_valid.npy` | 股票池及各输入域有效性掩码 |
+| `metadata.json` | 特征、标签、掩码、处理参数和筛选截止日期 |
+
+市场状态包括资金流、风险、风格监控指标、指数趋势和 **10 个风格因子日收益**：
+
+`beta`、`btop`、`size`、`nonlinear_size`、`momentom`、`residual_vol`、`liquidity`、`leverage`、`growth1`、`earnings_yield`。名称沿用数据库字段。
+
+风格收益通过 `FactorBase.cal_barra_ret()` 计算：前日股票风格暴露解释当日收盘收益，同时控制行业。原始数据使用本地 `axis`，由 `DataPool` 识别文件形状和 dtype；回归后得到 `[日期,10]`，再按日期对齐 signal，拼入市场状态。
+
+市场状态使用历史滚动统计量标准化，并根据 `STATE_TRAIN_END` 之前的数据筛选覆盖率。新增十列若未通过筛选会报错，不会静默丢弃。它们使用当日收盘信息，适用于收盘后产生、下一交易日执行的信号。
+
+修改状态特征后需重新准备数据；`LABEL_HORIZON` 必须与训练的 `Config.horizon` 一致。
+
+## 配置与多卡训练
+
+实际实验参数以 `main.py` 的 `make_config()` 为准，`config.py` 提供类型和默认值。文件底部 `tasks` 显式决定运行哪些模型及分配的设备，例如：
+
+```python
+run(
+    cfg=make_config(),
+    tasks=[
+        {'model': 'film', 'device': 'cuda:0'},
+        {'model': 'moe', 'device': 'cuda:1'},
+        {'model': 'base', 'device': 'cuda:2'},
+    ],
+)
+```
+
+GPU 编号是**当前进程可见编号**，从 0 开始；设置 `CUDA_VISIBLE_DEVICES` 后会重新映射。当前文件内显式配置了 `cuda:1`～`cuda:7`，运行前需确认设备可见性。不同并行模型不能重复占用同一张 GPU。单卡调试时仅保留一项，设为 `cuda:0` 或 `auto`。
+
+| 参数 | 说明 |
+| --- | --- |
+| `data_dir`、`output` | prepared 输入目录和实验输出目录 |
+| `horizon`、`label_variant` | 标签持有期及变换版本 |
+| `lookback` | 时序模型历史长度，单位为交易日 |
+| `split` | `FixedSplit` 或 `RollingSplit` |
+| `hidden`、`heads`、`layers`、`gat_layers` | 网络结构 |
+| `loss`、`loss_params` | 损失名称或按模型配置的字典 |
+| `epochs`、`patience` | 最大训练轮数及验证早停耐心值 |
+| `lr`、`weight_decay`、`optimizer` | 优化器设置 |
+| `accum` | 梯度累计的有效交易日数 |
+| `scheduler` | `None` 或 `plateau` |
+| `cpu_threads` | 共享进程的 CPU 算子线程数 |
+| `block_size`、`gpu_cache`、`prefetch` | 日期块大小、GPU 缓存及预取 |
+| `save` | 是否额外将样本外预测写入 `factor_pool`；本地预测始终保存 |
+
+滚动切分示例：
+
+```python
+split=RollingSplit(
+    first_test='2021-01-01', test_end='2024-12-31',
+    train_days=252 * 3, valid_days=252 // 2, test_days=252,
+)
+```
+
+天数均为交易日。切分会处理标签跨界和状态特征筛选截止日期，因此实际首个测试日可能晚于请求日期。因子覆盖率筛选仅使用各窗口训练期。滚动窗口间会继承可匹配权重，输入列发生变化时按原始列索引映射。
+
+## 模型
+
+| 名称 | 输入及市场状态使用方式 |
+| --- | --- |
+| `base` | 量价时序 + 当日基本面行业分组，不使用市场状态 |
+| `concat` | 基础模型加入当日市场状态拼接 |
+| `film` | 使用市场状态进行 FiLM 条件调制 |
+| `moe` | 使用市场状态的混合专家模型 |
+| `moe_static` | 静态混合专家，不读取市场状态 |
+| `gru_base` | 量价和基本面历史序列 |
+| `gru_state` | GRU 输入额外包含市场状态历史序列 |
+| `cross_transformer` | 量价及基本面历史序列和各域掩码 |
+| `mlp` | 当日量价和基本面特征 |
+
+具体输入以 `models/__init__.py` 的 `input_spec()` 为准。普通损失支持 `ccc`、`ic`、`pairwise`、`mse`、`mae`、`rmse`、`huber`，另可使用模型自定义损失。配置中的 `lgb_params` 不表示当前共享训练入口支持 LightGBM；入口有独立的支持模型列表。
+
+## 训练输出
+
+模型输出包括配置 `config.json`、拼接样本外预测 `alpha.npy`、对应的 `alpha_dates.npy` / `alpha_ticks.npy`，以及训练摘要 `metrics.csv`。窗口训练还会保存最佳权重及相关记录，具体路径由主入口组织。
+
+`metrics.csv` 是训练摘要，不是策略回测绩效。IC 和收益分析单独运行 `expanse` 脚本。并行训练日志包含模型、设备和 epoch；每 250 个交易日及阶段结束输出进度。
+
+## 研究图表
+
+### 累计收益与 IC
+
+编辑 `expanse/cumulative_ret_ic.py` 底部 `run(...)` 的模型字段、日期和输出目录后运行：
+
+```bash
+python CalcAlpha/Models/expanse/cumulative_ret_ic.py
+```
+
+只保存两张图：
+
+- `ic.png`：上方月均 Pearson IC、下方月均 RankIC；月份为横轴、模型为纵轴，共用零中心色阶。
+- `cumulative_ret.png`：多头累计超额和多空累计收益。每天最高、最低组各 100% 仓位，组内按预测绝对值加权，多空总敞口 200%。
+
+收益使用 `vwap_ret.shift(-1)`。市场基准为流通市值加权；超额先逐日相减再复利。`model_mean` 是原始预测先平均再构建组合，不是收益曲线的平均。分析不含费用、冲击成本或融券限制。
+
+### 风格轮动
+
+编辑 `expanse/style_rotation.py` 底部 `run(...)` 的以下参数，其余路径等参数保持完整：
+
+```python
+names = {'film': 'film_prediction',
+         'moe': 'moe_prediction'}
+window = 62
+```
+
+示例中的预测字段名需替换为实际 `factor_pool` 字段。`window` 同时控制回归长度和展示间隔。设为 62 即用过去 62 个交易日回归，每 62 个交易日展示一次，不足完整窗口的尾部不展示。
+
+- `style_returns.png`：公共风格收益，只画一次；窗口内日风格收益加总。
+- `序号_模型名_exposure.png`：每模型一张，上方 exposure 热力图，下方同期、滞后一期、滞后两期相关性曲线，以不同颜色区分。
+
+exposure 是多空组合日收益对同期风格日收益的含截距多元 OLS 系数。收益和暴露分别设色阶，各模型暴露共用色阶，不做截面标准化。曲线在风格截面上计算 `exposure_t` 与 `return_t`、`return_(t-1)`、`return_(t-2)` 的 Pearson 相关。一期等于 `window` 个交易日；先在完整窗口轴上平移，再隐藏全空列。
+
+上述回归暴露为事后估计，相关性描述同期或历史风格收益与暴露的匹配，不能直接当作未来风格收益预测能力。
+
+## 常见问题
+
+- **GPU 不存在**：检查 `torch.cuda.device_count()` 和底部 `tasks`，不要将物理卡编号直接当作进程可见编号。
+- **验证集索引报浮点错误**：天数使用整数表达式，如 `252 // 2`。`RollingSplit` 会将 `126.0` 转为整数，拒绝非整数天数。
+- **Barra 文件大小不匹配**：本地数据按 `axis` 读取，不能用 signal 轴推断原始形状，也不能假定所有字段都是 float32。
+- **prepared 目录已存在**：换用新输出目录或自行处理旧目录，不要将中途失败的目录直接用于训练。
+- **市场状态筛选期越界**：检查 `STATE_TRAIN_END` 与训练、验证边界；数据集会拒绝使用验证期之后筛选出来的特征。
+- **计算慢**：风格收益包含逐日股票截面回归；更多模型也会增加各自的预处理及绘图成本。训练时共享的是 CPU 数据读取，模型计算和 GPU 显存不共享。

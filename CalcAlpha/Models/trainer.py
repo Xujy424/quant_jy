@@ -78,7 +78,7 @@ def batch_loss(model, batch, cfg, device, generator=None):
     return loss_fn(prediction(output), target, cfg.loss, cfg.loss_params, generator)
 
 
-def train_epoch(model, loader, optimizer, scaler, cfg, device):
+def train_epoch(model, loader, optimizer, scaler, cfg, device, progress_label=None):
     model.train()
     optimizer.zero_grad(set_to_none=True)
     losses, pending = [], 0
@@ -104,8 +104,10 @@ def train_epoch(model, loader, optimizer, scaler, cfg, device):
             if pending == cfg.accum:
                 step(pending)
                 pending = 0
-        if i == 1 or i % 100 == 0 or i == len(loader):
-            print(f'train {i}/{len(loader)}', flush=True)
+        # 并行时标明模型、设备和 epoch，每 250 天更新一次，避免重复刷屏。
+        if i % 250 == 0 or i == len(loader):
+            label = progress_label or f'{cfg.models} {device}'
+            print(f'[{label}] train {i}/{len(loader)} ({i/len(loader):.0%})', flush=True)
     if pending:
         step(pending)
     return mean_loss(losses)
@@ -228,7 +230,7 @@ def save_results(out, data, predictions, model, extra=None, *, factor_name=None)
     return result
 
 
-def shared_phase(states, data, indices, cfg, phase, epoch):
+def shared_phase(states, data, indices, cfg, phase, epoch, window='1/1'):
     """Run one synchronized phase; all models consume one shared CPU block stream."""
     import contextlib
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -250,7 +252,8 @@ def shared_phase(states, data, indices, cfg, phase, epoch):
                 loader = PanelLoader(state['data'], indices, state['cfg'], device,
                                      host_blocks=shared.consume(index))
                 if phase == 'train':
-                    return train_epoch(state['model'], loader, state['optimizer'], state['scaler'], state['cfg'], device)
+                    return train_epoch(state['model'], loader, state['optimizer'], state['scaler'], state['cfg'], device,
+                                       progress_label=f"window={window} {state['name']} {device} epoch={epoch}")
                 if phase == 'valid':
                     return valid_loss(state['model'], loader, state['cfg'], device)
                 return predict(state['model'], loader, state['cfg'], device)
@@ -271,11 +274,11 @@ def shared_phase(states, data, indices, cfg, phase, epoch):
             except BaseException:
                 shared.cancel.set()
                 raise
-    print(f'shared phase={phase} epoch={epoch} models={len(states)} CPU_blocks_read={shared.read_count}', flush=True)
+    print(f'shared window={window} phase={phase} epoch={epoch} models={len(states)} CPU_blocks_read={shared.read_count}', flush=True)
     return results
 
 
-def run_shared_window(states, data, splits, cfg):
+def run_shared_window(states, data, splits, cfg, window='1/1'):
     """Independent optimizers/checkpoints/early stopping, synchronized data phases."""
     for state in states:
         c, model, device = state['cfg'], state['model'], state['device']
@@ -290,8 +293,8 @@ def run_shared_window(states, data, splits, cfg):
         if not active:
             break
         rates = {s['name']: s['optimizer'].param_groups[0]['lr'] for s in active}
-        train = shared_phase(active, data, splits[0], cfg, 'train', epoch)
-        valid = shared_phase(active, data, splits[1], cfg, 'valid', epoch)
+        train = shared_phase(active, data, splits[0], cfg, 'train', epoch, window)
+        valid = shared_phase(active, data, splits[1], cfg, 'valid', epoch, window)
         for state in active:
             name, c = state['name'], state['cfg']
             if state['scheduler'] is not None:
@@ -299,7 +302,7 @@ def run_shared_window(states, data, splits, cfg):
             state['log'].append(dict(epoch=epoch, train_loss=train[name], valid_loss=valid[name],
                                      lr=rates[name], next_lr=state['optimizer'].param_groups[0]['lr']))
             pd.DataFrame(state['log']).to_csv(state['out'] / 'train_log.csv', index=False)
-            print(f'{name} epoch={epoch} train={train[name]:.6f} valid={valid[name]:.6f}', flush=True)
+            print(f'window={window} {name} epoch={epoch} train={train[name]:.6f} valid={valid[name]:.6f}', flush=True)
             if valid[name] < state['best']:
                 state['best'], state['best_epoch'] = valid[name], epoch
                 torch.save(state['model'].state_dict(), state['out'] / 'best_model.pt')
@@ -310,6 +313,6 @@ def run_shared_window(states, data, splits, cfg):
         # Training state is not needed during prediction or the next window.
         for key in ('optimizer', 'scheduler', 'scaler'):
             del state[key]
-    predictions = shared_phase(states, data, splits[2], cfg, 'test', 1)
+    predictions = shared_phase(states, data, splits[2], cfg, 'test', 1, window)
     return {s['name']: (dict(best_epoch=s['best_epoch'], valid_loss_best=s['best']), predictions[s['name']])
             for s in states}
