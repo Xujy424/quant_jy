@@ -231,7 +231,7 @@ def make_config():
 
         # 计算设备
         device='auto',
-        cpu_threads=10,
+        cpu_threads=6,
         amp=True,
 
         # 数据加载
