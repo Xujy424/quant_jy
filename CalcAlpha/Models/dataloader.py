@@ -21,12 +21,13 @@ def prefetch(items, read, enabled):
 
 
 class PanelLoader:
-    def __init__(self, dataset, indices, cfg, device, shuffle=False):
+    def __init__(self, dataset, indices, cfg, device, shuffle=False, host_blocks=None):
         self.data, self.indices, self.cfg = dataset, np.asarray(indices), cfg
         self.device, self.shuffle = torch.device(device), shuffle
         self.cuda = self.device.type == 'cuda'
         self.cache = self.cuda and cfg.gpu_cache
         self.rng = np.random.default_rng(cfg.seed)
+        self.host_blocks = host_blocks
 
     def __len__(self):
         return len(self.indices)
@@ -67,18 +68,20 @@ class PanelLoader:
 
     def __iter__(self):
         d = self.data
-        for days, host, group_host, ids, ptr, stock_index in prefetch(
-                self.blocks(), self._block, self.cfg.prefetch):
+        blocks = self.host_blocks if self.host_blocks is not None else prefetch(
+            self.blocks(), self._block, self.cfg.prefetch)
+        for days, host, group_host, ids, ptr, stock_index in blocks:
             # 4. 每块一次传输；多日个股数据在设备端转换为 [N,T,...]
             dense = {}
-            for name, (start, a) in host.items():
+            for name in d.dense:
+                start, a = host[name]
                 _, scope, window = d.dense[name]
                 a = a.to(self.device, non_blocking=True)
                 if scope == 'stock' and window > 1:
                     a = a.transpose(0, 1).contiguous()
                 dense[name] = (start, a)
             groups = {name: (start, a.to(self.device, non_blocking=True))
-                      for name, (start, a) in group_host.items()}
+                      for name in d.groups for start, a in (group_host[name],)}
             stock_index = stock_index.to(self.device, non_blocking=True)
             a = None
 
@@ -103,5 +106,94 @@ class PanelLoader:
                            ids=torch.from_numpy(d.stock_ids[ids[j]]), date_idx=t)
                 del x, ix
             # 释放设备块；下一块仍由 CPU 线程预取
-            del dense, groups, stock_index
+            del dense, groups, stock_index, host, group_host
             a = nodes = None
+
+
+class SharedBlocks:
+    """One CPU reader, bounded queues holding references to the same host blocks.
+
+    At most one queued block per consumer (zero ahead when prefetch is off).
+    Worker failures cancel the producer so a slow/failed consumer cannot deadlock it.
+    """
+    def __init__(self, reader, count):
+        import queue
+        import threading
+        self.reader = reader
+        self.queues = [queue.Queue(maxsize=1) for _ in range(count)]
+        self.cancel = threading.Event()
+        self.acks = [threading.Event() for _ in range(count)]
+        self.end = object()
+        self.error = None
+        self.read_count = 0
+        self.thread = threading.Thread(target=self.produce, daemon=True)
+
+    def put(self, target, value):
+        import queue
+        while not self.cancel.is_set():
+            try:
+                target.put(value, timeout=.1)
+                return
+            except queue.Full:
+                pass
+
+    def produce(self):
+        import contextlib
+        device = torch.cuda.device(self.reader.device) if self.reader.cuda else contextlib.nullcontext()
+        try:
+            with device:
+                for days in self.reader.blocks():
+                    if self.cancel.is_set():
+                        break
+                    block = self.reader._block(days)
+                    self.read_count += 1
+                    for ack in self.acks:
+                        ack.clear()
+                    for target in self.queues:
+                        self.put(target, block)
+                    del block
+                    if not self.reader.cfg.prefetch:
+                        for ack in self.acks:
+                            while not self.cancel.is_set() and not ack.wait(.1):
+                                pass
+        except BaseException as exc:
+            if self.error is None:
+                self.error = exc
+        finally:
+            for target in self.queues:
+                self.put(target, self.end)
+
+    def consume(self, index):
+        import queue
+        while not self.cancel.is_set():
+            try:
+                value = self.queues[index].get(timeout=.1)
+            except queue.Empty:
+                continue
+            if value is self.end:
+                if self.error is not None:
+                    raise self.error
+                return
+            try:
+                yield value
+            finally:
+                del value
+                self.acks[index].set()
+        if self.error is not None:
+            raise self.error
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.cancel.set()
+        self.thread.join()
+        # Drop queued references even when a worker failed.
+        import queue
+        for target in self.queues:
+            while True:
+                try:
+                    target.get_nowait()
+                except queue.Empty:
+                    break

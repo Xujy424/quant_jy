@@ -32,8 +32,8 @@ import numpy as np
 import pandas as pd
 import torch
 from torch import nn
-from dataloader import PanelLoader
-from losses import loss_fn
+from CalcAlpha.Models.dataloader import PanelLoader
+from CalcAlpha.Models.losses import loss_fn
 
 
 def seed_all(seed):
@@ -226,3 +226,90 @@ def save_results(out, data, predictions, model, extra=None, *, factor_name=None)
     pd.DataFrame([result]).to_csv(out/'metrics.csv', index=False)
     print(result, flush=True)
     return result
+
+
+def shared_phase(states, data, indices, cfg, phase, epoch):
+    """Run one synchronized phase; all models consume one shared CPU block stream."""
+    import contextlib
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from dataclasses import replace
+    from CalcAlpha.Models.dataloader import SharedBlocks
+
+    cuda = next((s['device'] for s in states if s['device'].type == 'cuda'), torch.device('cpu'))
+    source_cfg = replace(cfg, seed=cfg.seed + epoch - 1)
+    # If GPU caching is off, every consumer receives single-day blocks.
+    reader = PanelLoader(data, indices, source_cfg, cuda, shuffle=phase == 'train')
+    if cuda.type == 'cpu':
+        reader.cache = False
+
+    def work(index, state, shared):
+        device = state['device']
+        scope = torch.cuda.device(device) if device.type == 'cuda' else contextlib.nullcontext()
+        try:
+            with scope:
+                loader = PanelLoader(state['data'], indices, state['cfg'], device,
+                                     host_blocks=shared.consume(index))
+                if phase == 'train':
+                    return train_epoch(state['model'], loader, state['optimizer'], state['scaler'], state['cfg'], device)
+                if phase == 'valid':
+                    return valid_loss(state['model'], loader, state['cfg'], device)
+                return predict(state['model'], loader, state['cfg'], device)
+        except BaseException as exc:
+            if shared.error is None:
+                shared.error = exc
+            print(f"task failed: model={state['name']} device={device}: {exc}", flush=True)
+            shared.cancel.set()
+            raise
+
+    with SharedBlocks(reader, len(states)) as shared:
+        with ThreadPoolExecutor(max_workers=len(states)) as executor:
+            futures = {executor.submit(work, i, state, shared): state['name'] for i, state in enumerate(states)}
+            results = {}
+            try:
+                for future in as_completed(futures):
+                    results[futures[future]] = future.result()
+            except BaseException:
+                shared.cancel.set()
+                raise
+    print(f'shared phase={phase} epoch={epoch} models={len(states)} CPU_blocks_read={shared.read_count}', flush=True)
+    return results
+
+
+def run_shared_window(states, data, splits, cfg):
+    """Independent optimizers/checkpoints/early stopping, synchronized data phases."""
+    for state in states:
+        c, model, device = state['cfg'], state['model'], state['device']
+        state['out'].mkdir(parents=True, exist_ok=True)
+        model.to(device)
+        optimizer = build_optimizer(model, c)
+        state.update(optimizer=optimizer, scheduler=build_scheduler(optimizer, c),
+                     scaler=torch.amp.GradScaler('cuda', enabled=c.amp and device.type == 'cuda'),
+                     best=float('inf'), best_epoch=0, log=[], stopped=False)
+    for epoch in range(1, cfg.epochs + 1):
+        active = [s for s in states if not s['stopped']]
+        if not active:
+            break
+        rates = {s['name']: s['optimizer'].param_groups[0]['lr'] for s in active}
+        train = shared_phase(active, data, splits[0], cfg, 'train', epoch)
+        valid = shared_phase(active, data, splits[1], cfg, 'valid', epoch)
+        for state in active:
+            name, c = state['name'], state['cfg']
+            if state['scheduler'] is not None:
+                state['scheduler'].step(valid[name])
+            state['log'].append(dict(epoch=epoch, train_loss=train[name], valid_loss=valid[name],
+                                     lr=rates[name], next_lr=state['optimizer'].param_groups[0]['lr']))
+            pd.DataFrame(state['log']).to_csv(state['out'] / 'train_log.csv', index=False)
+            print(f'{name} epoch={epoch} train={train[name]:.6f} valid={valid[name]:.6f}', flush=True)
+            if valid[name] < state['best']:
+                state['best'], state['best_epoch'] = valid[name], epoch
+                torch.save(state['model'].state_dict(), state['out'] / 'best_model.pt')
+            state['stopped'] = epoch - state['best_epoch'] >= c.patience
+    for state in states:
+        state['model'].load_state_dict(torch.load(state['out'] / 'best_model.pt',
+                                                map_location=state['device'], weights_only=True))
+        # Training state is not needed during prediction or the next window.
+        for key in ('optimizer', 'scheduler', 'scaler'):
+            del state[key]
+    predictions = shared_phase(states, data, splits[2], cfg, 'test', 1)
+    return {s['name']: (dict(best_epoch=s['best_epoch'], valid_loss_best=s['best']), predictions[s['name']])
+            for s in states}

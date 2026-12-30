@@ -1,10 +1,15 @@
 """在已有 prepared 目录生成多版本标签；不重新计算特征。"""
 from pathlib import Path
+import sys
 import json
 import numpy as np
 from scipy.stats import yeojohnson
 from numpy.lib.format import open_memmap
-from config import Config
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from CalcAlpha.Models.config import Config
 
 # 固定变换参数，不利用验证/测试期估计参数。
 MAD_K = 5.0

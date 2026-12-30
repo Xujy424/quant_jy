@@ -35,7 +35,7 @@ class PanelDataset:
         if label_variant != 'zscore':
             label_file = label_file.with_name(f'{label_file.stem}_{label_variant}.npy')
         if not (self.root / label_file).exists():
-            raise FileNotFoundError(f'标签不存在: {self.root / label_file}，请先运行 prepare_labels.py')
+            raise FileNotFoundError(f'标签不存在: {self.root / label_file}，请先运行 CalcAlpha/Models/data/prepare_labels.py')
         self.active, self.label = self.load(mask_specs['active']['file']), self.load(label_file)
         self.horizon = horizon
 

@@ -300,9 +300,13 @@ class GrowthCalendarFactor(FactorBase):
                 returns = self.monthly_returns(holding.year, params)
                 self._calendars[key] = choose_calendar(returns, holding.year, params.lookback_years)
             state = self._calendars[key][holding.month]
+        elif params.variant == 'Growth_Cal_LHN':
+            # 持有月：原LHN仅将12月从N改为H。
+            state = ('H' if holding.month in (1, 6, 12) else
+                     'L' if holding.month in (2, 9, 11) else 'N')
         else:
             state = ('L' if holding.month in (2, 9, 11) else
-                     'H' if params.variant == 'Growth_Cal_LHN' and holding.month in (1, 6) else 'N')
+                     'N')
         return states[f'Growth_{state}']
 
 

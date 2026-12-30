@@ -12,6 +12,7 @@ if not __package__:
 
 from CalcAlpha.baseline.cal_weight.backbone import process_features as baseline_features
 from CalcAlpha.baseline.data_utils import load_binary, load_stock_valid
+from SingleFactorTest.base.factorbase import BARRA_FIELDS, FactorBase
 
 
 # 路径与参数
@@ -181,6 +182,10 @@ def process_monitor(dates, local_dates, k, date_idx):
     for h in (5, 20, 60):
         df[f'trend/index_ret_{h}'] = price / price.shift(h) - 1
     df['trend/index_drawdown_60'] = price / price.rolling(60, min_periods=60).max() - 1
+    # 当日风格收益仅用截至当日收盘的数据，不使用下一日 VWAP 收益标签。
+    style_returns = process_style_returns(local_dates, k)
+    for name in BARRA_FIELDS:
+        df[f'style_return/{name}'] = style_returns[name].to_numpy()
     df = df.replace([np.inf, -np.inf], np.nan)
     hist = df.shift(1).rolling(STATE_WINDOW, min_periods=STATE_MIN_PERIODS)
     z = ((df - hist.mean()) / hist.std(ddof=0).where(lambda x: x > 1e-10)).clip(-STATE_CLIP, STATE_CLIP)
@@ -194,10 +199,37 @@ def process_monitor(dates, local_dates, k, date_idx):
         return m.groupby((~m).cumsum()).sum().max()
 
     keep = (train.notna().mean() >= STATE_COVERAGE) & (train.apply(gap) <= STATE_MAX_GAP)
+    # 新增的十个风格收益必须具备足够历史，避免静默丢列后与模型设计不符。
+    style_names = [f'style_return/{name}' for name in BARRA_FIELDS]
+    missing = [name for name in style_names if not keep[name]]
+    if missing:
+        raise ValueError(f'风格收益未通过训练期覆盖率筛选，请检查历史数据: {missing}')
     names = state.columns[keep].to_numpy(dtype=str)
     if not len(names):
         raise ValueError('没有市场状态指标通过筛选')
     return state[names].fillna(0).to_numpy(dtype=np.float32), names
+
+
+def process_style_returns(local_dates, k):
+    """复用截面 WLS：用 t-1 日暴露解释 t 日收盘收益，得到十个风格收益。"""
+    ticks = np.load(LOCAL_TICKS, allow_pickle=True).astype(str)
+    dates = pd.DatetimeIndex(local_dates[:k])
+
+    def read(field):
+        values = mmap(LOCAL_ROOT / 'stock' / f'{field}.bin', '<f4',
+                      (len(local_dates), len(ticks)))[:k]
+        return pd.DataFrame(values, index=dates, columns=ticks, copy=False)
+
+    base = FactorBase('market_style_returns')
+    base.dates = dates
+    base.pct = read('d_essentials/pct') * .01  # 原始涨跌幅为百分数，转换成小数
+    base.fields = {
+        'barra': {name: read(field) for name, field in BARRA_FIELDS.items()},
+        'industry': read('industry/industry'),
+        'market_cap': read('d_essentials/circ_mv'),
+    }
+    print('计算十个风格因子日收益（截面 WLS）...', flush=True)
+    return base.cal_barra_ret()  # 保持收益实现日，不 shift(-1)
 
 
 def save_groups(out, name, categories, active, valid):
@@ -319,13 +351,18 @@ def main():
         names=state_names.tolist(),
         fit_end=STATE_TRAIN_END,
         source=str(MONITOR_ROOT),
+        style_return_sources={name: str(LOCAL_ROOT / 'stock' / f'{field}.bin')
+                              for name, field in BARRA_FIELDS.items()},
         processing=dict(
             lag=0,
             window=STATE_WINDOW,
             min_periods=STATE_MIN_PERIODS,
             clip=STATE_CLIP,
             coverage=STATE_COVERAGE,
-            max_gap=STATE_MAX_GAP
+            max_gap=STATE_MAX_GAP,
+            style_returns=dict(method='FactorBase.cal_barra_ret',
+                                 return_field='d_essentials/pct',
+                                 exposure_lag=1, return_lag=0)
         )
     )
 

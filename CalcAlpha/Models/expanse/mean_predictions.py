@@ -6,12 +6,14 @@ import numpy as np
 
 
 MODELS = (
-    'sjk_moe_rolling_zscore_1d',
-    'sjk_film_rolling_zscore_1d',
+    #'sjk_moe_rolling_zscore_1d',
+    #'sjk_film_rolling_zscore_1d',
     'sjk_cross_transformer_rolling_zscore_1d',
     'sjk_mlp_rolling_zscore_1d',
     'sjk_lightgbm',
     'sjk_elastic_net',
+    'sjk_base_rolling_zscore_1d',
+    'sjk_gru_base_rolling_zscore_1d'
 )
 
 
@@ -52,7 +54,7 @@ def run(folder, output=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input-dir', type=Path,
-                        default=Path(__file__).resolve().parents[2] / 'outputs/sjk')
+                        default=Path(__file__).resolve().parents[3] / 'outputs/sjk')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     run(args.input_dir, args.output)

@@ -1,4 +1,4 @@
-"""统一固定/滚动实验入口；仅修改 Config 即可切换。"""
+"""Shared-data multi-device training; edit the explicit configuration at the bottom."""
 from dataclasses import replace
 from pathlib import Path
 import sys
@@ -8,10 +8,10 @@ if not __package__:
 
 import torch
 import pandas as pd
-from config import Config, FixedSplit, RollingSplit
-from dataset import PanelDataset
-from models import build_model, input_spec
-from trainer import device_for, seed_all, write_config, run_window, save_results
+from CalcAlpha.Models.config import Config, FixedSplit, RollingSplit
+from CalcAlpha.Models.dataset import PanelDataset
+from CalcAlpha.Models.models import build_model, input_spec
+from CalcAlpha.Models.trainer import device_for, seed_all, write_config, save_results
 
 
 def transfer_weights(previous, current, old_columns, new_columns):
@@ -59,61 +59,196 @@ def make_splits(data, split):
         raise TypeError('未知划分模式')
 
 
-def run(cfg):
-    root = cfg.output / cfg.split.mode
-    results = []
-    for name in cfg.models:
-        # 支持全模型同一损失，也支持按模型选择损失。
-        c = replace(cfg, loss=cfg.loss[name]) if isinstance(cfg.loss, dict) else cfg
-        device = device_for(c)
-        seed_all(c.seed)
-        data = PanelDataset(c.data_dir, c.horizon, **input_spec(name, c.lookback), label_variant=c.label_variant)
-        splits = list(make_splits(data, c.split))
-        model, previous_columns = None, None
-        out = root / c.label_variant / name
-        write_config(out, c, name, data)
-        predictions, rows = [], []
-        rolling = isinstance(c.split, RollingSplit)
-        for i, split in enumerate(splits, 1):
+def run(cfg, tasks=None):
+    """One process, shared bounded CPU blocks, one training worker per task.
+
+    All tasks share data_dir, labels, split, epochs and loader settings.
+    Dates are aligned using the longest requested history. GPU tasks must use
+    distinct devices. Phase boundaries wait for the slowest active model.
+    """
+    import copy
+    import json
+    from dataclasses import asdict
+    from CalcAlpha.Models.trainer import run_shared_window
+
+    tasks = tasks if tasks is not None else [dict(model=n, device=cfg.device) for n in
+                                            ((cfg.models,) if isinstance(cfg.models, str) else cfg.models)]
+    if not tasks:
+        raise ValueError('tasks must not be empty')
+    if min(cfg.block_size, cfg.accum, cfg.epochs, cfg.patience, cfg.lookback, cfg.cpu_threads) < 1:
+        raise ValueError('Training/thread/block settings must be positive')
+    supported = {'mlp', 'gru_base', 'gru_state', 'base', 'concat', 'film', 'moe', 'moe_static', 'cross_transformer'}
+    names, gpu_devices, planned = set(), set(), []
+    for task in tasks:
+        if set(task) != {'model', 'device'}:
+            raise ValueError('Each task must contain exactly model and device')
+        name = task['model']
+        if name not in supported or name in names:
+            raise ValueError(f'Unknown or duplicate model: {name}')
+        names.add(name)
+        device = device_for(replace(cfg, device=task['device']))
+        if device.type not in ('cuda', 'cpu'):
+            raise ValueError(f'Unsupported device: {device}')
+        if device.type == 'cuda':
+            if not torch.cuda.is_available():
+                raise ValueError(f'CUDA unavailable: {device}')
+            index = device.index if device.index is not None else torch.cuda.current_device()
+            if not 0 <= index < torch.cuda.device_count() or index in gpu_devices:
+                raise ValueError(f'GPU unavailable or assigned twice: {device}')
+            gpu_devices.add(index)
+            device = torch.device('cuda', index)
+        loss = cfg.loss[name] if isinstance(cfg.loss, dict) else cfg.loss
+        planned.append(dict(name=name, device=device, cfg=replace(cfg, models=(name,), device=str(device), loss=loss),
+                            spec=input_spec(name, cfg.lookback)))
+    cfg = replace(cfg, models=tuple(state['name'] for state in planned))
+    torch.set_num_threads(cfg.cpu_threads)
+    print('Effective shared experiment configuration:', flush=True)
+    print(json.dumps(dict(config=asdict(cfg), tasks=[dict(model=s['name'],device=str(s['device'])) for s in planned],
+                          execution='shared CPU blocks; concurrent model workers; phase synchronization'),
+                     default=str, ensure_ascii=False, indent=2), flush=True)
+    windows, masks = {}, {}
+    for state in planned:
+        for target, source in ((windows, state['spec']['windows']), (masks, state['spec'].get('masks', {}))):
+            for name, length in source.items():
+                target[name] = max(target.get(name, 0), length)
+    data = PanelDataset(cfg.data_dir, cfg.horizon, windows, masks, cfg.label_variant)
+    splits = list(make_splits(data, cfg.split))
+    root = cfg.output / cfg.split.mode / cfg.label_variant
+    for state in planned:
+        state.update(model=None, columns=None, predictions=[], rows=[], root=root / state['name'])
+    rolling = isinstance(cfg.split, RollingSplit)
+    for number, split in enumerate(splits, 1):
+        columns = data.select_factors(split[0], threshold=.1)
+        for state in planned:
+            seed_all(cfg.seed + number - 1 if rolling else cfg.seed)
+            view = copy.copy(data)
+            view.windows = dict(state['spec']['windows'])
+            view.mask_windows = dict(state['spec'].get('masks', {}))
+            requested = {**view.windows, **{name+'_valid': value for name, value in view.mask_windows.items()}}
+            view.dense = {name: (data.dense[name][0], data.dense[name][1], length)
+                          for name, length in requested.items() if name in data.dense}
+            view.groups = {name: value for name, value in data.groups.items() if name in view.windows}
+            view.dims = {name: value for name, value in data.dims.items() if name in view.windows}
+            view.lookback = max((*view.windows.values(), *view.mask_windows.values()))
+            previous = state['model']
+            if previous is not None:
+                previous.cpu()
+            model = build_model(state['name'], view.dims, state['cfg'])
+            if previous is not None and getattr(model, 'warm_start', True):
+                transfer_weights(previous, model, state['columns'], columns)
+            state.update(model=model, data=view, columns=columns,
+                         out=state['root']/'windows'/f'{number:03d}' if rolling else state['root'])
+            del previous, model
+            write_config(state['root'], state['cfg'], state['name'], view)
+        print(f'shared window={number}/{len(splits)} models={len(planned)} '
+              f'train/valid/test={[len(x) for x in split]} longest_history={data.lookback}', flush=True)
+        outputs = run_shared_window(planned, data, split, cfg)
+        for state in planned:
+            best, prediction = outputs[state['name']]
+            state['predictions'].append(prediction)
+            state['last_best'] = best
             if rolling:
-                seed_all(c.seed + i - 1)
-            tr, va, te = split
-            window = out/'windows'/f'{i:03d}' if rolling else out
-            print(f'{name} window={i}/{len(splits)} train/valid/test={[len(x) for x in split]} test={data.dates[te[0]]}~{data.dates[te[-1]]}', flush=True)
-            columns = data.select_factors(tr, threshold=0.1)
-            previous = model
-            model = build_model(name, data.dims, c)
-            if previous is not None and getattr(model, 'warm_start', True) and isinstance(model, torch.nn.Module):
-                transfer_weights(previous, model, previous_columns, columns)
-            previous_columns = columns
-            best, pred = run_window(model, data, split, c, window, device)
-            predictions.append(pred)
-            if rolling:
-                rows.append(dict(
-                    window=i, 
-                    train_start=data.dates[tr[0]], 
-                    train_end=data.dates[tr[-1]],
-                    train_label_end=data.dates[tr[-1]+data.horizon],
-                    valid_start=data.dates[va[0]], 
-                    valid_end=data.dates[va[-1]],
-                    valid_label_end=data.dates[va[-1]+data.horizon],
-                    test_start=data.dates[te[0]], 
-                    test_end=data.dates[te[-1]],
+                tr, va, te = split
+                state['rows'].append(dict(window=number, train_start=data.dates[tr[0]], train_end=data.dates[tr[-1]],
+                    train_label_end=data.dates[tr[-1]+data.horizon], valid_start=data.dates[va[0]], valid_end=data.dates[va[-1]],
+                    valid_label_end=data.dates[va[-1]+data.horizon], test_start=data.dates[te[0]], test_end=data.dates[te[-1]],
                     train_days=len(tr), valid_days=len(va), test_days=len(te),
-                    warm_start=('fresh' if not getattr(model, 'warm_start', True) else
-                                'random' if i == 1 else f'windows/{i-1:03d}/best_model.pt'), **best
-                ))
-                pd.DataFrame(rows).to_csv(out/'windows.csv', index=False)
-        extra = {'windows': len(splits)} if rolling else best
-        factor_name = f'sjk_{name}_{c.split.mode}_{c.label_variant}_{c.horizon}d' if c.save else None
-        results.append(dict(model=name, **save_results(
-            out, data, predictions, model, extra, factor_name=factor_name)))
-        del model, data
-    # 多模型串行才写公共汇总；独立进程各自保存 metrics.csv，避免覆盖。
+                    warm_start='random' if number == 1 else f'windows/{number-1:03d}/best_model.pt', **best))
+                pd.DataFrame(state['rows']).to_csv(state['root']/'windows.csv', index=False)
+    results = []
+    for state in planned:
+        name = state['name']
+        factor = f'sjk_{name}_{cfg.split.mode}_{cfg.label_variant}_{cfg.horizon}d' if cfg.save else None
+        results.append(dict(model=name, **save_results(state['root'], state['data'], state['predictions'],
+            state['model'], {'windows':len(splits)} if rolling else state['last_best'], factor_name=factor)))
     if len(results) > 1:
-        pd.DataFrame(results).to_csv(root/'comparison.csv', index=False)
+        pd.DataFrame(results).to_csv(cfg.output / cfg.split.mode / 'comparison.csv', index=False)
     return results
 
 
+EXPERIMENT = 'ccc_h1_l120_hidden64_T504V42T21'
+
+def make_config():
+    return Config(
+        # 实验输出
+        output=Path(__file__).resolve().parent / 'outputs' / EXPERIMENT,
+
+        # 数据参数
+        data_dir=Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk/transformer_gat_marketstate_prepared'),
+        horizon=1,
+        lookback=120,
+        label_variant='zscore',
+        save=True,  # 本地预测始终保存；True 时额外写入 factor_pool
+
+        # 固定划分
+        # split=FixedSplit(
+        #     start='2016-01-01',
+        #     train_end='2022-12-31',
+        #     valid_end='2023-12-31',
+        #     test_end='2024-12-31',
+        # ),
+
+        # 滚动划分
+        split=RollingSplit(
+            first_test='2024-01-01',
+            test_end='2024-12-31',
+            train_days=756,
+            valid_days=63,
+            test_days=21,
+        ),
+
+        # 模型结构
+        hidden=64,
+        heads=4,
+        layers=2,
+        gat_layers=1,
+        dropout=.3,
+
+        # 损失函数
+        loss='mae',
+        loss_params={},
+
+        # 优化器
+        optimizer='adamw',
+        lr=1e-4,
+        weight_decay=0.05,
+
+        # 学习率调度
+        scheduler=None, # 'plateau'
+        scheduler_params=dict(
+            factor=.5,
+            patience=2,
+            threshold=1e-5,
+            threshold_mode='abs',
+            min_lr=1e-6,
+        ),
+
+        # 训练控制
+        epochs=50,
+        patience=10,
+        accum=16,
+        seed=42,
+
+        # 计算设备
+        device='auto',
+        cpu_threads=4,
+        amp=True,
+
+        # 数据加载
+        block_size=32,
+        gpu_cache=True,
+        prefetch=True,
+    )
+
+
 if __name__ == '__main__':
-    run(Config())
+    # 实验参数在上面的 make_config 中显式填写，只需维护这一个入口文件。
+    # 取消注释即可多卡并行；不同 GPU 共用 CPU 读取和有上限的预取缓冲。
+    run(
+        cfg=make_config(),
+        tasks=[
+            {'model': 'film', 'device': 'cuda:0'},
+            # {'model': 'mlp', 'device': 'cuda:1'},
+            # {'model': 'gru_base', 'device': 'cuda:2'},
+        ],
+    )
