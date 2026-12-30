@@ -1,6 +1,8 @@
 """实验配置：选择时间划分及损失，统一运行 main.py。"""
 from dataclasses import dataclass, field
 from pathlib import Path
+from numbers import Real
+from math import isfinite
 
 ROOT = Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk')
 
@@ -22,6 +24,15 @@ class RollingSplit:
     valid_days: int = 42
     test_days: int = 21
     mode: str = field(default='rolling', init=False)
+
+    def __post_init__(self):
+        """交易日长度必须为正整数；允许 126.0，拒绝 126.5 等小数。"""
+        for name in ('train_days', 'valid_days', 'test_days'):
+            value = getattr(self, name)
+            if (isinstance(value, bool) or not isinstance(value, Real)
+                    or not isfinite(value) or value < 1 or value != int(value)):
+                raise ValueError(f'{name} 必须是正整数交易日数，实际为 {value!r}')
+            setattr(self, name, int(value))
 
 
 @dataclass

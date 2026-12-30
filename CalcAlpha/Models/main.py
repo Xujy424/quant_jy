@@ -193,7 +193,7 @@ def make_config():
             first_test='2021-01-01',
             test_end='2024-12-31',
             train_days=252*3,
-            valid_days=252/2,
+            valid_days=252//2,
             test_days=252,
         ),
 
@@ -251,5 +251,7 @@ if __name__ == '__main__':
             {'model': 'moe', 'device': 'cuda:2'},
             {'model': 'base', 'device': 'cuda:3'},
             {'model': 'concat', 'device': 'cuda:4'},
+            {'model': 'gru_base', 'device': 'cuda:5'},
+            {'model': 'cross_transformer', 'device': 'cuda:6'},
         ],
     )
