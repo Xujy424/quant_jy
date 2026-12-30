@@ -166,7 +166,7 @@ def run(cfg, tasks=None):
     return results
 
 
-EXPERIMENT = 'ccc_h1_l120_hidden64_T504V42T21'
+EXPERIMENT = 'ccc_h1_l60_hidden64_T504V42T21'
 
 def make_config():
     return Config(
@@ -176,7 +176,7 @@ def make_config():
         # 数据参数
         data_dir=Path('/data/shanghai/xujiayi/workflow/data/stock/model_input/sjk/transformer_gat_marketstate_prepared'),
         horizon=1,
-        lookback=120,
+        lookback=60,
         label_variant='zscore',
         save=True,  # 本地预测始终保存；True 时额外写入 factor_pool
 
@@ -190,22 +190,22 @@ def make_config():
 
         # 滚动划分
         split=RollingSplit(
-            first_test='2024-01-01',
+            first_test='2021-01-01',
             test_end='2024-12-31',
-            train_days=756,
-            valid_days=63,
-            test_days=21,
+            train_days=252*3,
+            valid_days=252/2,
+            test_days=252,
         ),
 
         # 模型结构
-        hidden=64,
+        hidden=128,
         heads=4,
         layers=2,
         gat_layers=1,
-        dropout=.3,
+        dropout=.5,
 
         # 损失函数
-        loss='mae',
+        loss='ccc',
         loss_params={},
 
         # 优化器
@@ -225,17 +225,17 @@ def make_config():
 
         # 训练控制
         epochs=50,
-        patience=10,
+        patience=6,
         accum=16,
         seed=42,
 
         # 计算设备
         device='auto',
-        cpu_threads=4,
+        cpu_threads=10,
         amp=True,
 
         # 数据加载
-        block_size=32,
+        block_size=128,
         gpu_cache=True,
         prefetch=True,
     )
@@ -247,8 +247,9 @@ if __name__ == '__main__':
     run(
         cfg=make_config(),
         tasks=[
-            {'model': 'film', 'device': 'cuda:0'},
-            # {'model': 'mlp', 'device': 'cuda:1'},
-            # {'model': 'gru_base', 'device': 'cuda:2'},
+            {'model': 'film', 'device': 'cuda:1'},
+            {'model': 'moe', 'device': 'cuda:2'},
+            {'model': 'base', 'device': 'cuda:3'},
+            {'model': 'concat', 'device': 'cuda:4'},
         ],
     )
