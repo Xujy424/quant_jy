@@ -5,9 +5,14 @@ from .mlp import MLP
 from .hybrid_film import HybridFiLM
 from .hybrid_moe import HybridMoE
 from .cross_transformer import CrossTransformer
+from .costtrace_vlevel import CostTraceVLevel
 
 
 def input_spec(name, lookback):
+    if name == 'costtrace_vlevel':
+        return dict(windows={'chip': 40, 'scalar': 40, 'event_map': 1,
+                             'event_meta': 1, 'event_valid': 1},
+                    masks={'chip': 40})
     if name == 'cross_transformer':
         return dict(windows={'pv': lookback, 'fund': lookback},
                     masks={'pv': lookback, 'fund': lookback})
@@ -27,6 +32,8 @@ def input_spec(name, lookback):
 
 
 def build_model(name, dims, cfg):
+    if name == 'costtrace_vlevel':
+        return CostTraceVLevel(cfg)
     if name == 'cross_transformer':
         return CrossTransformer(dims, cfg)
     if name == 'mlp':

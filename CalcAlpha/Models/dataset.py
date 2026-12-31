@@ -18,6 +18,11 @@ class FactorView:
 
 class PanelDataset:
     def __init__(self, root, horizon, windows, masks=None, label_variant="zscore"):
+        if hasattr(root, "dense") and hasattr(root, "label"):
+            # In-memory datasets can implement the same panel contract without
+            # creating an on-disk metadata or feature directory.
+            self.__dict__.update(root.__dict__)
+            return
         # 1. 数据协议与窗口
         self.root = Path(root)
         self.meta = json.loads((self.root / 'metadata.json').read_text(encoding='utf-8'))
