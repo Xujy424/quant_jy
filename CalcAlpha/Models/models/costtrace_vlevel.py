@@ -67,7 +67,9 @@ class CostTraceFeatureStream:
         valid = torch.isfinite(values) & (values > 0) & torch.isfinite(weights) & (weights > 0)
         safe_anchor = torch.where(torch.isfinite(anchor) & (anchor > 0), anchor, torch.ones_like(anchor))
         x = torch.log(values / safe_anchor[:, None])
-        pos = ((x + limit) * ((grid.numel()-1)/(2*limit))).clamp(0, grid.numel()-1)
+        pos = (x + limit) * ((grid.numel()-1)/(2*limit))
+        pos = torch.nan_to_num(pos, nan=0., posinf=grid.numel()-1, neginf=0.)
+        pos = pos.clamp(0, grid.numel()-1)
         left = pos.floor().long()
         frac = pos - left
         out = torch.zeros(n, grid.numel(), device=values.device, dtype=torch.float32)
