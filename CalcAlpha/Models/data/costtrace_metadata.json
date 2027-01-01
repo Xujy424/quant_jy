@@ -15,6 +15,27 @@
         "stock"
       ]
     },
+    "amount": {
+      "field": "d_essentials/amount",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
+    "low": {
+      "field": "d_essentials/low_adj",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
+    "high": {
+      "field": "d_essentials/high_adj",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
     "turnover": {
       "field": "d_essentials/circ_turnover",
       "axes": [
@@ -63,5 +84,6 @@
   },
   "masks": {},
   "label_field": "close",
+  "active_field": "basic/tradable_t",
   "lookback": 40
 }

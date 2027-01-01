@@ -40,17 +40,27 @@ class CostTraceFeatureStream:
         self.observed_days = torch.zeros(n, device=self.device)
         self.complete_days = torch.zeros(n, device=self.device)
         self.previous_close = torch.full((n,), float('nan'), device=self.device)
-        self.volume_history = torch.zeros(20, d.minute_slots, n, dtype=torch.float16, device=self.device)
+        # Volume can exceed FP16's 65504; NaN denotes missing, not zero trading.
+        self.volume_history = torch.full((20, d.minute_slots, n), float('nan'), device=self.device)
         self.volume_count = self.volume_pos = 0
         self.ring_chip = torch.zeros(d.lookback, n, 7*d.chip_bins, dtype=torch.float16, device=self.device)
         self.ring_scalar = torch.zeros(d.lookback, n, 28, dtype=torch.float16, device=self.device)
         self.ring_valid = torch.zeros(d.lookback, n, dtype=torch.bool, device=self.device)
+        self.ring_exists = torch.zeros_like(self.ring_valid)
+        self.ring_known = torch.zeros(d.lookback,n,b,dtype=torch.float16,device=self.device)
+        self.ring_deal = torch.zeros_like(self.ring_known)
+        self.ring_close = torch.ones(d.lookback,n,device=self.device)
+        self.ring_event_path = torch.zeros(d.lookback,n,d.max_events,2,self.width,dtype=torch.float16,device=self.device)
+        self.ring_event_meta = torch.zeros(d.lookback,n,d.max_events,10,dtype=torch.float32,device=self.device)
+        self.ring_event_valid = torch.zeros(d.lookback,n,d.max_events,dtype=torch.bool,device=self.device)
         self.ring_pos = self.days = 0
 
     def snapshot(self):
         tensors = ('known', 'initial', 'unpriced', 'unobserved', 'streak',
                    'observed_days', 'complete_days', 'previous_close',
-                   'volume_history', 'ring_chip', 'ring_scalar', 'ring_valid')
+                   'volume_history', 'ring_chip', 'ring_scalar', 'ring_valid',
+                   'ring_exists', 'ring_known', 'ring_deal', 'ring_close',
+                   'ring_event_path', 'ring_event_meta', 'ring_event_valid')
         state = {name: getattr(self, name).clone() for name in tensors}
         state.update(volume_count=self.volume_count, volume_pos=self.volume_pos,
                      ring_pos=self.ring_pos, days=self.days)
@@ -65,7 +75,8 @@ class CostTraceFeatureStream:
 
     def _scatter_distribution(self, values, weights, anchor, grid, limit):
         n, slots = values.shape
-        valid = torch.isfinite(values) & (values > 0) & torch.isfinite(weights) & (weights > 0)
+        valid = (torch.isfinite(values) & (values > 0) & torch.isfinite(weights) & (weights > 0)
+                 & torch.isfinite(anchor[:,None]) & (anchor[:,None] > 0))
         safe_anchor = torch.where(torch.isfinite(anchor) & (anchor > 0), anchor, torch.ones_like(anchor))
         x = torch.log(values / safe_anchor[:, None])
         pos = (x + limit) * ((grid.numel()-1)/(2*limit))
@@ -121,6 +132,34 @@ class CostTraceFeatureStream:
         right_spill = self.known[:,self.history_grid > self.cfg.chip_limit].sum(1)
         return out,left_spill,right_spill
 
+    def _aligned_history(self, order, close):
+        """Project each saved wide distribution onto today's price anchor."""
+        chip = self.ring_chip[order].float().reshape(self.cfg.lookback,self.stocks,7,self.chip_bins)
+        scalar = self.ring_scalar[order].float()
+        for j,slot in enumerate(order.unbind()):
+            shift = (self.ring_close[slot].clamp_min(1e-8).log()-close.clamp_min(1e-8).log())[:,None]
+            coordinates = self.history_grid[None]+shift
+            inside = (coordinates >= -self.cfg.chip_limit)&(coordinates <= self.cfg.chip_limit)
+            pos = ((coordinates+self.cfg.chip_limit)*(self.chip_bins-1)/(2*self.cfg.chip_limit)).clamp(0,self.chip_bins-1)
+            left=pos.floor().long(); frac=pos-left
+            projected=[]
+            for source in (self.ring_known[slot].float(),self.ring_deal[slot].float()):
+                mass=source*inside
+                out=torch.zeros(self.stocks,self.chip_bins,device=self.device)
+                out.scatter_add_(1,left,mass*(1-frac))
+                out.scatter_add_(1,(left+1).clamp_max(self.chip_bins-1),mass*frac)
+                projected.append(out)
+            known,deal=projected
+            unknown=scalar[j,:,1:4].sum(1)
+            chip[j,:,0]=self.chip_bins*known+unknown[:,None]
+            chip[j,:,1]=self.chip_bins*known
+            chip[j,:,5]=self.chip_bins*deal
+            scalar[j,:,5]=(self.ring_known[slot].float()*(coordinates < -self.cfg.chip_limit)).sum(1)
+            scalar[j,:,6]=(self.ring_known[slot].float()*(coordinates > self.cfg.chip_limit)).sum(1)
+        exists=self.ring_exists[order]
+        chip=torch.where(exists[:,:,None,None],chip,0.)
+        return chip.flatten(2).permute(1,0,2).contiguous().half(), scalar.permute(1,0,2).contiguous().half()
+
     def _events(self, price, volume, baseline, anchor):
         n, slots = price.shape
         e, radius, bins = self.cfg.max_events, self.cfg.event_radius, self.cfg.event_bins
@@ -138,7 +177,7 @@ class CostTraceFeatureStream:
         recovery = (next_change < next_invalid) & (next_change < slots) & (first_different_price > price)
         candidate = finite & torch.isfinite(prev) & (price < prev) & recovery
         offsets = torch.arange(1, 21, device=self.device)
-        prior = torch.stack([torch.roll(price, int(d), dims=1) for d in offsets], dim=1)
+        prior = torch.stack([torch.roll(price, d, dims=1) for d in range(1,21)], dim=1)
         continuous = []
         run = finite.clone()
         for distance in range(1, 21):
@@ -150,8 +189,13 @@ class CostTraceFeatureStream:
         score = score.masked_fill(~(torch.isfinite(prior) & (prior > 0) & continuous), -torch.inf)
         score = score.masked_fill(torch.arange(slots, device=self.device)[None,None,:] < offsets[None,:,None], -torch.inf)
         best_score, best_offset = score.max(dim=1)
+        # Reject unusable windows BEFORE non-overlap selection, so an invalid
+        # high-scoring candidate cannot suppress a usable neighbouring event.
+        full_window = F.avg_pool1d(finite.float()[:,None], self.width, stride=1,
+                                   padding=radius).squeeze(1) >= 1-1e-6
+        candidate &= full_window & (time_axis >= radius) & (time_axis+radius < slots)
         best_score = best_score.masked_fill(~candidate | (best_score <= 0), -torch.inf)
-        lows, starts, scores, event_valid = [], [], [], []
+        lows, starts, event_valid = [], [], []
         available = best_score.clone()
         positions = torch.arange(slots, device=self.device)[None]
         for _ in range(e):
@@ -161,12 +205,10 @@ class CostTraceFeatureStream:
             valid_event = torch.isfinite(value) & (low_ix >= radius) & (low_ix + radius < slots) & (start_ix >= 0)
             lows.append(low_ix)
             starts.append(start_ix.clamp(0,slots-1))
-            scores.append(torch.where(valid_event,value,0.))
             event_valid.append(valid_event)
             available.masked_fill_((positions-low_ix[:,None]).abs() <= 2*radius, -torch.inf)
         low_ix = torch.stack(lows,1)
         start_ix = torch.stack(starts,1)
-        score_value = torch.stack(scores,1)
         valid_event = torch.stack(event_valid,1)
         offsets41 = torch.arange(-radius,radius+1,device=self.device)
         path_ix = (low_ix[:,:,None]+offsets41).clamp(0,slots-1)
@@ -175,7 +217,7 @@ class CostTraceFeatureStream:
         path_vol = torch.gather(volume[:,None,:].expand(-1,e,-1),2,path_ix)
         path_base = torch.gather(baseline[:,None,:].expand(-1,e,-1),2,path_ix)
         start_price = torch.gather(price,1,start_ix)
-        relative = torch.log(path.clamp_min(1e-8)/start_price[:,:,None].clamp_min(1e-8))
+        relative = torch.nan_to_num(torch.log(path.clamp_min(1e-8)/start_price[:,:,None].clamp_min(1e-8)))
         bins_at = ((relative+self.cfg.chip_limit)*(bins-1)/(2*self.cfg.chip_limit)).round().long().clamp(0,bins-1)
         grid = torch.arange(bins,device=self.device)[None,None,:,None]
         lo = torch.minimum(bins_at[:,:,:-1],bins_at[:,:,1:])[:,:,None,:]
@@ -187,18 +229,29 @@ class CostTraceFeatureStream:
         maps[:,:,0,:,1:] = (traced & valid_event[:,:,None,None]).to(torch.float16)
         maps[:,:,1,:,1:] = (traced*intensity[:,:,None,1:] * valid_event[:,:,None,None]).to(torch.float16)
         end_price = path[:,:,-1]
+        price_min, price_max = path.amin(2), path.amax(2)
+        low_price = torch.gather(price,1,low_ix)
+        recovery_ratio = (end_price-low_price)/(start_price-low_price).clamp_min(1e-8)
+        vol_valid = torch.isfinite(path_vol) & (path_vol >= 0) & torch.isfinite(path_base) & (path_base > 0)
+        volume_delta = intensity[:,:,radius+1:].mean(2)-intensity[:,:,:radius].mean(2)
         metadata = torch.stack((
             torch.log(start_price.clamp_min(1e-8)/anchor[:,None].clamp_min(1e-8)),
             torch.log(torch.gather(price,1,low_ix).clamp_min(1e-8)/anchor[:,None].clamp_min(1e-8)),
             torch.log(end_price.clamp_min(1e-8)/anchor[:,None].clamp_min(1e-8)),
-            score_value, low_ix/(slots-1)),dim=-1)
+            low_ix/(slots-1),
+            torch.log(price_min.clamp_min(1e-8)/anchor[:,None].clamp_min(1e-8)),
+            torch.log(price_max.clamp_min(1e-8)/anchor[:,None].clamp_min(1e-8)),
+            recovery_ratio, volume_delta,
+            (torch.isfinite(path)&(path>0)).float().mean(2), vol_valid.float().mean(2)),dim=-1)
         # Keep metadata finite when storing it in the half-precision feature ring.
         metadata = torch.nan_to_num(metadata, nan=0., posinf=20., neginf=-20.)
-        metadata = metadata.clamp(-20., 20.).to(torch.float16)
-        return maps, metadata, valid_event
+        metadata = torch.where(valid_event[:,:,None], metadata.clamp(-20.,20.), 0.).to(torch.float16)
+        packed = torch.stack((bins_at.float(),intensity),dim=2).half()
+        packed = torch.where(valid_event[:,:,None,None],packed,0.)
+        return maps, metadata, valid_event, packed
 
     @torch.no_grad()
-    def step(self, raw, make_events=True):
+    def step(self, raw, make_events=True, make_output=True):
         close = raw["close"].float()
         raw_volume_day = raw["volume"].float() * self.cfg.daily_volume_scale
         volume_available = torch.isfinite(raw_volume_day) & (raw_volume_day >= 0)
@@ -213,24 +266,28 @@ class CostTraceFeatureStream:
         const = raw["adjusting_const"].float()
         minute_price = minute_price*factor[:,None] + const[:,None]
         n, slots = minute_price.shape
-        minute_valid = torch.isfinite(minute_price) & (minute_price>0) & torch.isfinite(minute_volume) & (minute_volume>=0)
+        volume_valid = torch.isfinite(minute_volume) & (minute_volume>=0)
+        minute_valid = torch.isfinite(minute_price) & (minute_price>0) & volume_valid
         vwap = (minute_amount / minute_volume.clamp_min(1e-8))*factor[:,None] + const[:,None]
-        vwap = torch.where(torch.isfinite(vwap)&(vwap>0),vwap,minute_price)
-        obs_volume = torch.where(minute_valid,minute_volume,0.)
+        # Missing transaction prices remain unpriced; close is not a VWAP proxy.
+        priceable = volume_valid & (minute_volume>0) & torch.isfinite(minute_amount) & (minute_amount>0) & torch.isfinite(vwap) & (vwap>0)
+        vwap = torch.where(priceable,vwap,torch.nan)
+        obs_volume = torch.where(volume_valid,minute_volume,0.)
         total_volume = obs_volume.sum(1)
         valid_frac = minute_valid.float().mean(1)
 
         if self.volume_count:
-            baseline = self.volume_history[:self.volume_count].float().median(dim=0).values.T.contiguous()
+            baseline = self.volume_history[:self.volume_count].nanmedian(dim=0).values.T.contiguous()
         else:
             baseline = torch.zeros_like(minute_price)
         if make_events:
-            event_map,event_meta,event_valid = self._events(minute_price,minute_volume,baseline,close)
+            event_map,event_meta,event_valid,event_path = self._events(minute_price,minute_volume,baseline,close)
         else:
             event_map = torch.zeros(n,self.cfg.max_events,2,self.cfg.event_bins,self.width,
                                     device=self.device,dtype=torch.float16)
-            event_meta = torch.zeros(n,self.cfg.max_events,5,device=self.device,dtype=torch.float16)
+            event_meta = torch.zeros(n,self.cfg.max_events,10,device=self.device,dtype=torch.float16)
             event_valid = torch.zeros(n,self.cfg.max_events,device=self.device,dtype=torch.bool)
+            event_path = torch.zeros(n,self.cfg.max_events,2,self.width,device=self.device,dtype=torch.float16)
 
         close_valid = torch.isfinite(close) & (close > 0)
         previous = torch.where(torch.isfinite(self.previous_close)&(self.previous_close>0),
@@ -238,10 +295,24 @@ class CostTraceFeatureStream:
         safe_close = torch.where(close_valid,close,previous)
         shift = torch.nan_to_num(torch.log(previous.clamp_min(1e-8)/safe_close.clamp_min(1e-8)))
         old = self._shift_known(shift)
+        shifted_out = (self.known.sum(1)-old.sum(1)).clamp_min(0)
+        self.unobserved += shifted_out
         daily_dist = self._scatter_distribution(vwap,obs_volume,close,self.history_grid,self.cfg.history_limit)
-        daily_dist = daily_dist/total_volume[:,None].clamp_min(1e-8)
-        observed = close_valid&(total_volume>0)&(turnover>0)&(volume_day>0)
-        decay = torch.exp(-turnover.clamp(0,10))
+        observed_distribution = daily_dist/total_volume[:,None].clamp_min(1e-8)
+        daily_amount = raw['amount'].float()*self.cfg.daily_amount_scale
+        amount_ok = torch.isfinite(daily_amount)&(daily_amount>=0)
+        observed_amount = torch.where(volume_valid&torch.isfinite(minute_amount)&(minute_amount>=0),minute_amount,0.).sum(1)
+        tol=self.cfg.reconciliation_rtol
+        volume_match=(total_volume-volume_day).abs() <= tol*volume_day.clamp_min(1e-8)
+        amount_match=(observed_amount-daily_amount).abs() <= tol*daily_amount.clamp_min(1e-8)
+        residual_volume=volume_day-total_volume
+        residual_amount=daily_amount-observed_amount
+        residual_price=residual_amount/residual_volume.clamp_min(1e-8)*factor+const
+        residual_explainable=(residual_volume>0)&(residual_amount>0)&torch.isfinite(residual_price)&(residual_price>=raw['low'])&(residual_price<=raw['high'])
+        observed = close_valid&volume_available&amount_ok&turnover_available&(volume_day>0)&((volume_match&amount_match)|residual_explainable)
+        daily_dist = daily_dist/volume_day[:,None].clamp_min(1e-8)
+        daily_dist = daily_dist/daily_dist.sum(1,keepdim=True).clamp_min(1.)
+        decay = torch.exp(-turnover)
         self.known = torch.where(observed[:,None],old*decay[:,None]+daily_dist*(1-decay[:,None]),torch.zeros_like(old))
         self.initial = torch.where(observed,self.initial*decay,self.initial)
         unpriced_new = (1-daily_dist.sum(1)).clamp(0,1)
@@ -299,21 +370,40 @@ class CostTraceFeatureStream:
         scalar[:,25]=event_valid.sum(1).float()
         last_ix=torch.where(minute_valid,torch.arange(slots,device=self.device)[None],-1).amax(1).clamp_min(0)
         last_price=minute_price.gather(1,last_ix[:,None]).squeeze(1)
-        scalar[:,26]=torch.where(close_valid,torch.log(last_price.clamp_min(1e-8)/safe_close.clamp_min(1e-8)).abs(),0.)
+        last_valid = close_valid & torch.isfinite(last_price) & (last_price > 0) & minute_valid.any(1)
+        scalar[:,26]=torch.where(last_valid,torch.log(last_price.clamp_min(1e-8)/safe_close.clamp_min(1e-8)).abs(),0.)
         scalar[:,27]=amount_valid.float().mean(1)
 
+        scalar = torch.nan_to_num(scalar,nan=0.,posinf=0.,neginf=0.)
         slot = self.ring_pos
+        self.ring_known[slot]=self.known.half()
+        self.ring_deal[slot]=observed_distribution.half()
+        self.ring_close[slot]=safe_close
+        self.ring_exists[slot]=close_valid
+        self.ring_event_path[slot]=event_path
+        self.ring_event_meta[slot]=event_meta.float()
+        self.ring_event_valid[slot]=event_valid
         self.ring_chip[slot]=chip.flatten(1).to(torch.float16)
         self.ring_scalar[slot]=scalar.to(torch.float16)
-        self.ring_valid[slot]=torch.isfinite(close)&(close>0)
-        order=(torch.arange(self.cfg.lookback,device=self.device)+slot-self.cfg.lookback+1)%self.cfg.lookback
-        x={"chip":self.ring_chip[order].permute(1,0,2).contiguous(),
-           "scalar":self.ring_scalar[order].permute(1,0,2).contiguous(),
-           "chip_valid":self.ring_valid[order].permute(1,0).contiguous(),
-           "event_map":event_map.flatten(1),"event_meta":event_meta.flatten(1),
-           "event_valid":event_valid}
+        self.ring_valid[slot]=observed
+        x = {}
+        if make_output:
+            order=(torch.arange(self.cfg.lookback,device=self.device)+slot-self.cfg.lookback+1)%self.cfg.lookback
+            aligned_chip,aligned_scalar=self._aligned_history(order,safe_close)
+            aligned_meta=self.ring_event_meta[order].clone()
+            anchor_shift=(self.ring_close[order].clamp_min(1e-8).log()-safe_close.clamp_min(1e-8).log()[None])[:,:,None]
+            for column in (0,1,2,4,5):
+                aligned_meta[:,:,:,column]+=anchor_shift
+            x={"chip":aligned_chip,
+               "scalar":aligned_scalar,
+               "chip_valid":self.ring_valid[order].permute(1,0).contiguous(),
+               "history_valid":self.ring_exists[order].permute(1,0).contiguous(),
+               "event_path":self.ring_event_path[order].transpose(0,1).contiguous(),
+               "event_meta":aligned_meta.transpose(0,1).contiguous(),
+               "event_valid":self.ring_event_valid[order].transpose(0,1).contiguous()}
         self.previous_close=close.clone()
-        self.volume_history[self.volume_pos]=torch.nan_to_num(minute_volume.T).to(torch.float16)
+        self.volume_history[self.volume_pos]=torch.where(
+            minute_valid.T, minute_volume.T, torch.nan)
         self.volume_pos=(self.volume_pos+1)%20
         self.volume_count=min(20,self.volume_count+1)
         self.ring_pos=(slot+1)%self.cfg.lookback
@@ -335,8 +425,12 @@ class CostTraceVLevel(nn.Module):
             nn.Conv2d(32, 32, 3, padding=1), nn.GELU(),
         )
         self.event_project = nn.Linear(32, 32)
-        self.event_position = nn.Linear(5, 32)
+        self.event_position = nn.Linear(1, 32)
+        self.phase_position = nn.Parameter(torch.zeros(3,32))
         self.chip_shallow = nn.Conv1d(7, 16, 5, padding=2)
+        self.price_tail = nn.Sequential(nn.Conv1d(16,32,5,stride=2,padding=2), nn.GELU(),
+                                        nn.Conv1d(32,32,3,stride=2,padding=1), nn.GELU())
+        self.price_project = nn.Sequential(nn.Linear(32*24,64), nn.LayerNorm(64), nn.GELU())
         self.query_norm = nn.LayerNorm(48)
         self.query = nn.Linear(48, 32)
         self.gate = nn.Linear(48, 16)
@@ -346,9 +440,10 @@ class CostTraceVLevel(nn.Module):
         self.position_score = nn.Sequential(nn.Linear(3, 16), nn.GELU(), nn.Linear(16, 1))
         self.empty_score = nn.Parameter(torch.tensor(0.0))
         self.content = nn.Linear(32, 16)
-        self.quality = nn.Sequential(nn.Linear(5, 16), nn.Tanh(), nn.Linear(16, 1), nn.Tanh())
+        self.quality_content = nn.Linear(32,16,bias=False)
+        self.quality = nn.Sequential(nn.Linear(4,1), nn.Tanh())
         self.scalar_encoder = nn.Sequential(nn.Linear(28, 32), nn.LayerNorm(32), nn.GELU())
-        self.daily_fuse = nn.Sequential(nn.Linear(16 * 24 + 32 + 2, d), nn.LayerNorm(d), nn.GELU())
+        self.daily_fuse = nn.Sequential(nn.Linear(64 + 32 + 2, d), nn.LayerNorm(d), nn.GELU())
         self.tcn = nn.Sequential(*(CausalBlock(d, dilation, cfg.dropout)
                                    for dilation in (1, 2, 4, 8, 16)))
         self.head = nn.Sequential(nn.Linear(d, d // 2), nn.GELU(),
@@ -362,12 +457,12 @@ class CostTraceVLevel(nn.Module):
         h = self.event_project(h).reshape(n, e, 11, 32)
         groups = ((0, 4), (4, 7), (7, 11))
         phases = torch.stack([h[:, :, a:b].mean(dim=2) for a, b in groups], dim=2)
-        time = meta[..., :2].mean(dim=-1, keepdim=True)
-        phases = phases + self.event_position(meta).unsqueeze(2) + time.unsqueeze(2)
-        phases = F.layer_norm(phases, (32,))
+        content = phases
+        phases = F.layer_norm(content + self.event_position(meta[...,3:4]).unsqueeze(2), (32,))
+        phases = phases + self.phase_position
         event = phases.mean(dim=2)
         phase_valid = valid.unsqueeze(-1).expand(-1, -1, 3)
-        return event, phases, phase_valid
+        return event, phases, content, phase_valid
 
     def writeback(self, chip, event_map, event_meta, event_valid):
         # Use current and previous daily chip states to build per-price queries.
@@ -376,34 +471,41 @@ class CostTraceVLevel(nn.Module):
         shallow = shallow.reshape(n, t, 16, bins).transpose(-1, -2)
         current, previous = shallow[:, -1], shallow[:, -2]
         state = self.query_norm(torch.cat((previous, current, current-previous), dim=-1))
-        q = self.query(state)
+        q = F.gelu(self.query(state))
         gate = torch.sigmoid(self.gate(state))
 
-        event, phase, phase_valid = self.encode_events(event_map, event_meta, event_valid)
+        event, phase, content, phase_valid = self.encode_events(event_map, event_meta, event_valid)
         event_valid = event_valid & event_map.flatten(2).abs().sum(-1).gt(0)
         phase_valid = event_valid.unsqueeze(-1).expand(-1, -1, 3)
         # (N,J,E,K): attention over valid phases within each event.
         phase_logits = torch.einsum("njd,nekd->njek", q, self.phase_key(phase)) / (32 ** .5)
         phase_logits = phase_logits.masked_fill(~phase_valid[:, None], -1e4)
-        phase_weight = torch.softmax(phase_logits, dim=-1) * phase_valid[:, None].to(q.dtype)
+        # An absent event has zero weights; normalize in FP32 so epsilon
+        # cannot underflow to zero under FP16 autocast (which would give 0/0).
+        phase_weight = torch.softmax(phase_logits.float(), dim=-1) * phase_valid[:, None].float()
         phase_weight = phase_weight / phase_weight.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+        phase_weight = phase_weight.to(phase.dtype)
         phase_summary = torch.einsum("njek,nekd->njed", phase_weight, phase)
         event_logits = (torch.einsum("njd,ned->nje", q, self.event_key(event)) / (32 ** .5)
-                        + self.phase_score(phase_summary).squeeze(-1))
+                        + self.phase_score(phase_summary).squeeze(-1)/(32 ** .5))
         # Price distance to start, low and window end anchors from event metadata.
         price_axis = torch.linspace(-.7, .7, bins, device=chip.device, dtype=chip.dtype)
         start_pos, low_pos, end_pos = event_meta[..., :3].unbind(-1)
         distance = torch.stack((price_axis[None, :, None] - start_pos[:, None, :],
                                 price_axis[None, :, None] - low_pos[:, None, :],
                                 price_axis[None, :, None] - end_pos[:, None, :]), dim=-1)
+        distance = distance / (1.4/(bins-1))
         event_logits = event_logits + self.position_score(distance).squeeze(-1)
-        event_logits = event_logits.masked_fill(~event_valid[:, None], -1e4)
+        # Only price bins inside the event's observed range may read it.
+        matched = (event_valid[:,None] &
+                   (price_axis[None,:,None] >= event_meta[:,None,:,4]) &
+                   (price_axis[None,:,None] <= event_meta[:,None,:,5]))
+        event_logits = event_logits.float().masked_fill(~matched, -torch.inf)
         empty = self.empty_score.expand(n, bins, 1)
-        weights = torch.softmax(torch.cat((event_logits, empty), dim=-1), dim=-1)[..., :-1]
+        weights = torch.softmax(torch.cat((event_logits, empty.float()), dim=-1), dim=-1)[..., :-1].to(phase.dtype)
 
-        content0 = self.content(phase)
-        quality = self.quality(event_meta).squeeze(-1)
-        content = content0 * (1 + quality[..., None, None])
+        quality = self.quality(event_meta[...,6:10]).squeeze(-1)
+        content = self.content(content) + quality[...,None,None]*self.quality_content(content)
         write = torch.einsum("nje,njek,nekd->njd", weights, phase_weight, content)
         write = gate * write
         return current + write, shallow
@@ -421,7 +523,7 @@ class CostTraceVLevel(nn.Module):
     def update_stream(self, raw, make_events=True):
         if self.feature_stream is None:
             self.reset_stream(raw['close'].numel(), raw['close'].device)
-        return self.feature_stream.step(raw, make_events)
+        return self.feature_stream.step(raw, make_events, make_output=not raw.get('_warmup', False))
 
     def forward(self, x):
         if 'chip' not in x:
@@ -431,6 +533,9 @@ class CostTraceVLevel(nn.Module):
                 features = self.update_stream(x, make_events=x.get('_make_events', True))
             if x.get('_warmup', False):
                 return x['close'].new_empty(0)
+            if '_stock_index' in x:
+                ids = x['_stock_index']
+                features = {name: value.index_select(0, ids) for name,value in features.items()}
             x = features
         autocast = torch.is_autocast_enabled()
         dtype = x["chip"].dtype if autocast else torch.float32
@@ -441,25 +546,41 @@ class CostTraceVLevel(nn.Module):
             chip = chip.unsqueeze(1)
         n, t, _ = chip.shape
         chip = chip.reshape(n, t, 7, self.bins)
-        event_map = x["event_map"].to(dtype=dtype).reshape(n, 4, 2, 64, 41)
-        event_meta = x["event_meta"].to(dtype=dtype).reshape(n, 4, 5)
-        event_valid = x["event_valid"].reshape(n, 4).bool()
-        price, shallow = self.writeback(chip, event_map, event_meta, event_valid)
-        # The final price-axis convolution happens after local event writeback.
-        price_daily = F.gelu(self.chip_shallow(chip[:, -1]))
-        written = price.transpose(1, 2)
-        daily = F.adaptive_avg_pool1d(price_daily + written, 24).flatten(1)
-        scalar = self.scalar_encoder(x["scalar"].to(dtype=dtype).reshape(n, t, 28))
-        mask = x["chip_valid"].reshape(n, t, 1).to(chip.dtype)
-        event_flag = event_valid.any(dim=1, keepdim=True).to(chip.dtype)
-        fused = self.daily_fuse(torch.cat((daily, scalar[:, -1], mask[:, -1], event_flag), dim=-1))
-        # Keep the temporal chip/scalar history in a lightweight causal TCN.
-        historical_price = F.adaptive_avg_pool1d(
-            F.gelu(self.chip_shallow(chip.reshape(n*t, 7, self.bins))), 24
-        ).flatten(1).reshape(n, t, -1)
-        hist = self.daily_fuse(torch.cat((historical_price, scalar,
-                                         mask, torch.zeros_like(mask)), dim=-1))
-        hist = torch.cat((hist[:, :-1], fused[:, None]), dim=1)
+        if n == 0:
+            return chip.new_empty(0)
+        exists = x['history_valid'].reshape(n,t,1).to(chip.dtype)
+        chip = chip * exists[...,None]
+        paths = x['event_path'].reshape(n*t,4,2,41)
+        metadata = x['event_meta'].reshape(n*t,4,10).to(dtype)
+        valid = x['event_valid'].reshape(n*t,4)
+        current = chip.reshape(n*t,7,96)
+        previous = torch.cat((torch.zeros_like(chip[:,:1]),chip[:,:-1]),dim=1).reshape(n*t,7,96)
+
+        def encode_day(before, today, packed, meta, event_valid):
+            # Rasterize inside the checkpoint: retain compact paths for backward,
+            # rather than storing 40 days of 2x64x41 event images.
+            bins_at = packed[:,:,0].long()
+            grid = torch.arange(64,device=packed.device)[None,None,:,None]
+            lo = torch.minimum(bins_at[:,:,:-1],bins_at[:,:,1:])[:,:,None]
+            hi = torch.maximum(bins_at[:,:,:-1],bins_at[:,:,1:])[:,:,None]
+            traced = (grid >= lo)&(grid <= hi)&event_valid[:,:,None,None]
+            maps = today.new_zeros(today.shape[0],4,2,64,41)
+            maps[:,:,0,:,1:] = traced.to(today.dtype)
+            maps[:,:,1,:,1:] = traced*packed[:,:,1,None,1:]
+            written,_ = self.writeback(torch.stack((before,today),dim=1),maps,meta,event_valid)
+            return self.price_project(self.price_tail(written.transpose(1,2)).flatten(1))
+
+        from torch.utils.checkpoint import checkpoint
+        encoded=[]
+        for start in range(0,n*t,128):
+            args=(previous[start:start+128],current[start:start+128],
+                  paths[start:start+128],metadata[start:start+128],valid[start:start+128])
+            encoded.append(checkpoint(encode_day,*args,use_reentrant=False)
+                           if self.training and torch.is_grad_enabled() else encode_day(*args))
+        price_daily = torch.cat(encoded).reshape(n,t,64)
+        scalar = self.scalar_encoder(x['scalar'].to(dtype=dtype).reshape(n,t,28)*exists)
+        mask = x['chip_valid'].reshape(n,t,1).to(chip.dtype)
+        hist = self.daily_fuse(torch.cat((price_daily,scalar,exists,mask),dim=-1))
         sequence = self.tcn(hist.transpose(1, 2))
         return self.head(sequence[:, :, -1]).squeeze(-1)
 

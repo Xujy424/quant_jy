@@ -82,8 +82,10 @@ class PanelLoader:
                 x['_reset_stream'] = day == 0
                 x['_warmup'] = day not in targets
                 x['_make_events'] = day >= max(0, int(self.indices[0])-d.lookback)
-                yield dict(x=x, y=torch.from_numpy(d.raw_label(day)) if day in targets else torch.empty(0),
-                           ids=torch.arange(len(d.ticks)), date_idx=day)
+                ids = np.flatnonzero(d.active[day,:len(d.ticks)] == 1)
+                x['_stock_index'] = torch.from_numpy(ids).to(self.device)
+                yield dict(x=x, y=torch.from_numpy(d.raw_label(day)[ids]) if day in targets else torch.empty(0),
+                           ids=torch.from_numpy(d.stock_ids[ids]), date_idx=day)
             return
         for days, host, group_host, ids, ptr, stock_index in blocks:
             # 4. 每块一次传输；多日个股数据在设备端转换为 [N,T,...]

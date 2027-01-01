@@ -10,7 +10,7 @@ from .costtrace_vlevel import CostTraceVLevel
 
 def input_spec(name, lookback):
     if name == 'costtrace_vlevel':
-        return dict(windows={name: 1 for name in ('close', 'volume', 'turnover', 'adjusting_factor', 'adjusting_const', 'minute_price', 'minute_volume', 'minute_amount')})
+        return dict(windows={name: 1 for name in ('close', 'volume', 'amount', 'low', 'high', 'turnover', 'adjusting_factor', 'adjusting_const', 'minute_price', 'minute_volume', 'minute_amount')})
     if name == 'cross_transformer':
         return dict(windows={'pv': lookback, 'fund': lookback},
                     masks={'pv': lookback, 'fund': lookback})

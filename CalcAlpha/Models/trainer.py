@@ -74,12 +74,25 @@ def batch_loss(model, batch, cfg, device, generator=None):
         return None
     target = batch['y']
     if target.numel() == 0 or (cfg.loss != 'model' and target.numel() < 2):
+        if '_reset_stream' in batch['x']:
+            with torch.no_grad():
+                forward(model, dict(batch['x'], _warmup=True), cfg, device)
         return None
     output = forward(model, batch['x'], cfg, device)
     # Loss 在 autocast 外计算；自定义损失负责 FP32、标签对齐与有效性判断。
     if cfg.loss == 'model':
         return model.compute_loss(output, target, generator=generator, **cfg.loss_params)
-    return loss_fn(prediction(output), target, cfg.loss, cfg.loss_params, generator)
+    loss = loss_fn(prediction(output), target, cfg.loss, cfg.loss_params, generator)
+    if loss is not None and not torch.isfinite(loss).item():
+        pred = prediction(output)
+        bad_inputs = [k for k,v in batch['x'].items()
+                      if isinstance(v, torch.Tensor) and v.is_floating_point()
+                      and not torch.isfinite(v).all().item()]
+        raise FloatingPointError(
+            f"Nonfinite loss at date_idx={batch['date_idx']}; "
+            f"nonfinite_predictions={(~torch.isfinite(pred)).sum().item()}; "
+            f"nonfinite_inputs={bad_inputs}")
+    return loss
 
 
 def train_epoch(model, loader, optimizer, scaler, cfg, device, progress_label=None):
@@ -201,6 +214,8 @@ def predict(model, loader, cfg, device):
         a = np.full(len(loader.data.ticks), np.nan, np.float32)
         if len(ids):
             a[ids] = prediction(forward(model, b['x'], cfg, device)).float().cpu().numpy()
+        elif '_reset_stream' in b['x']:
+            forward(model, dict(b['x'], _warmup=True), cfg, device)
         dates.append(t)
         alpha.append(a)
     return np.array(dates), np.stack(alpha)

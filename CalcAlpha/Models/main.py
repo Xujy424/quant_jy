@@ -132,7 +132,7 @@ def run(cfg, tasks=None):
                           for name, length in requested.items() if name in data.dense}
             view.groups = {name: value for name, value in data.groups.items() if name in view.windows}
             view.dims = {name: value for name, value in data.dims.items() if name in view.windows}
-            view.lookback = max((*view.windows.values(), *view.mask_windows.values()))
+            view.lookback = data.lookback if getattr(data, 'sequential', False) else max((*view.windows.values(), *view.mask_windows.values()))
             previous = state['model']
             if previous is not None:
                 previous.cpu()

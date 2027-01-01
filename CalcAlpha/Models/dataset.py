@@ -86,6 +86,7 @@ class PanelDataset:
         self.lookback = meta['lookback']
         self.sequential = True
         self.raw = {k: self.pool.load(v['field']) for k,v in meta['features'].items()}
+        self.active = self.pool.load(meta['active_field'])
         self.dense, self.groups, self.dims = {}, {}, {}
         self.factor_coverage, self.original_dense = {}, {}
 
@@ -101,7 +102,7 @@ class PanelDataset:
         now, future = close[day,:len(self.ticks)], close[day+self.horizon,:len(self.ticks)]
         with np.errstate(divide='ignore', invalid='ignore'):
             ret = np.log(future.astype(np.float64)/now)
-        valid = np.isfinite(ret) & (now > 0) & (future > 0)
+        valid = np.isfinite(ret) & (now > 0) & (future > 0) & (self.active[day,:len(self.ticks)] == 1)
         if valid.sum() > 1:
             result[valid] = (ret[valid]-ret[valid].mean()) / max(ret[valid].std(),1e-8)
         return result
