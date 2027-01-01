@@ -2,6 +2,7 @@
 import torch
 from torch import nn
 import torch.nn.functional as F
+from CalcAlpha.Models.data.costtrace import CostTraceConfig
 
 
 class CausalBlock(nn.Module):
@@ -324,6 +325,8 @@ class CostTraceVLevel(nn.Module):
     """Two-dimensional event maps write gated content to 96 chip price bins."""
     def __init__(self, cfg):
         super().__init__()
+        self.feature_cfg = CostTraceConfig(lookback=40)
+        self.feature_stream = None
         d = cfg.hidden
         self.bins = 96
         self.event_encoder = nn.Sequential(
@@ -405,7 +408,30 @@ class CostTraceVLevel(nn.Module):
         write = gate * write
         return current + write, shallow
 
+    def reset_stream(self, stocks, device):
+        self.feature_stream = CostTraceFeatureStream(stocks, self.feature_cfg, device)
+
+    def snapshot_stream(self):
+        return self.feature_stream.snapshot()
+
+    def restore_stream(self, state):
+        self.feature_stream.restore(state)
+
+    @torch.no_grad()
+    def update_stream(self, raw, make_events=True):
+        if self.feature_stream is None:
+            self.reset_stream(raw['close'].numel(), raw['close'].device)
+        return self.feature_stream.step(raw, make_events)
+
     def forward(self, x):
+        if 'chip' not in x:
+            if x.get('_reset_stream', False):
+                self.reset_stream(x['close'].numel(), x['close'].device)
+            with torch.autocast(device_type=x['close'].device.type, enabled=False):
+                features = self.update_stream(x, make_events=x.get('_make_events', True))
+            if x.get('_warmup', False):
+                return x['close'].new_empty(0)
+            x = features
         autocast = torch.is_autocast_enabled()
         dtype = x["chip"].dtype if autocast else torch.float32
         chip = x["chip"].to(dtype=dtype)

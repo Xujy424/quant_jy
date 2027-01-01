@@ -24,6 +24,12 @@ class PanelDataset:
             self.__dict__.update(root.__dict__)
             return
         # 1. 数据协议与窗口
+        path = Path(root)
+        metadata_path = path if path.is_file() else path / 'metadata.json'
+        raw_meta = json.loads(metadata_path.read_text(encoding='utf-8'))
+        if raw_meta.get('source') == 'localdata':
+            self._init_localdata(raw_meta, horizon, windows, masks, label_variant)
+            return
         self.root = Path(root)
         self.meta = json.loads((self.root / 'metadata.json').read_text(encoding='utf-8'))
         self.windows, self.mask_windows = dict(windows), dict(masks or {})
@@ -67,6 +73,38 @@ class PanelDataset:
         for name, window in self.mask_windows.items():
             spec = mask_specs[name]
             self.dense[f'{name}_valid'] = (self.load(spec['file']), spec['scope'], window)
+
+    def _init_localdata(self, meta, horizon, windows, masks, label_variant):
+        from GetData import DataPool
+        if label_variant != 'zscore':
+            raise ValueError('localdata labels currently support zscore')
+        self.meta, self.horizon = meta, horizon
+        self.pool = DataPool(meta['root']) if meta.get('root') else DataPool()
+        self.dates, self.ticks = self.pool.axis.trade_dates, self.pool.axis.ticks
+        self.stock_ids = np.arange(len(self.ticks))
+        self.windows, self.mask_windows = dict(windows), dict(masks or {})
+        self.lookback = meta['lookback']
+        self.sequential = True
+        self.raw = {k: self.pool.load(v['field']) for k,v in meta['features'].items()}
+        self.dense, self.groups, self.dims = {}, {}, {}
+        self.factor_coverage, self.original_dense = {}, {}
+
+    def read_raw(self, day):
+        return {name: np.array(array[day, ..., :len(self.ticks)], dtype=np.float32, copy=True)
+                for name, array in self.raw.items()}
+
+    def raw_label(self, day):
+        close = self.raw[self.meta['label_field']]
+        result = np.full(len(self.ticks), np.nan, dtype=np.float32)
+        if day+self.horizon >= len(self.dates):
+            return result
+        now, future = close[day,:len(self.ticks)], close[day+self.horizon,:len(self.ticks)]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            ret = np.log(future.astype(np.float64)/now)
+        valid = np.isfinite(ret) & (now > 0) & (future > 0)
+        if valid.sum() > 1:
+            result[valid] = (ret[valid]-ret[valid].mean()) / max(ret[valid].std(),1e-8)
+        return result
 
     def select_factors(self, train, threshold=0.1):
         """仅依据Train日期筛选，保留原有coverage附加列。"""

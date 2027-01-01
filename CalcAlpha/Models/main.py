@@ -59,183 +59,6 @@ def make_splits(data, split):
         raise TypeError('未知划分模式')
 
 
-def run_costtrace_stream(cfg, device):
-    """Sequential raw-to-GPU CostTrace pipeline; never materializes a panel."""
-    import json
-    import numpy as np
-    from dataclasses import asdict
-    from CalcAlpha.Models.data.costtrace import CostTraceConfig, CostTraceRawReader
-    from CalcAlpha.Models.models.costtrace_vlevel import CostTraceFeatureStream, CostTraceVLevel
-    from CalcAlpha.Models.losses import loss_fn
-    from CalcAlpha.Models.trainer import build_optimizer, build_scheduler, seed_all
-
-    raw_cfg = CostTraceConfig(lookback=40)
-    torch.set_num_threads(cfg.cpu_threads)
-    reader = CostTraceRawReader(raw_cfg)
-    device = torch.device(device)
-    transfer_stream = torch.cuda.Stream(device=device) if device.type == 'cuda' else None
-    compute_stream = torch.cuda.current_stream(device) if device.type == 'cuda' else None
-    stop = reader.boundary(cfg.split.test_end, 'right')
-    if isinstance(cfg.split, FixedSplit):
-        start = reader.boundary(cfg.split.start) if cfg.split.start else 0
-        valid = reader.boundary(cfg.split.train_end, 'right')
-        test = reader.boundary(cfg.split.valid_end, 'right')
-        bounds = [(start, valid, test, stop)]
-    else:
-        first = reader.boundary(cfg.split.first_test)
-        bounds = [(test-cfg.split.train_days-cfg.split.valid_days-cfg.horizon,
-                   test-cfg.split.valid_days-cfg.horizon, test,
-                   min(test+cfg.split.test_days, stop))
-                  for test in range(first, stop, cfg.split.test_days)]
-    splits = [(np.arange(max(start, raw_cfg.lookback-1), valid-cfg.horizon),
-               np.arange(valid, test-cfg.horizon), np.arange(test, end))
-              for start, valid, test, end in bounds]
-    root = cfg.output / cfg.split.mode / cfg.label_variant / 'costtrace_vlevel'
-    root.mkdir(parents=True, exist_ok=True)
-    print(json.dumps(dict(model='costtrace_vlevel', device=str(device),
-                          fields=reader.fields, dates=len(reader.dates), stocks=len(reader.ticks),
-                          pipeline='one raw day -> GPU feature state -> 40-day ring -> model'),
-                     default=str, ensure_ascii=False, indent=2), flush=True)
-    (root / 'config.json').write_text(json.dumps(
-        dict(config=asdict(cfg), raw_fields=reader.fields),
-        default=str, ensure_ascii=False, indent=2), encoding='utf-8')
-
-    def advance(stream, day, events):
-        if transfer_stream is None:
-            return stream.step(reader.read_day(int(day), device), make_events=events)
-        with torch.cuda.stream(transfer_stream):
-            raw = reader.read_day(int(day), device)
-        compute_stream.wait_stream(transfer_stream)
-        features = stream.step(raw, make_events=events)
-        for value in raw.values():
-            if isinstance(value, torch.Tensor):
-                value.record_stream(compute_stream)
-        return features
-
-    def get_loss(model, x, day):
-        y = torch.from_numpy(reader.label(int(day), cfg.horizon))
-        with torch.autocast(device_type=device.type,
-                            enabled=cfg.amp and device.type == 'cuda', dtype=torch.float16):
-            prediction = model(x)
-        return loss_fn(prediction, y, cfg.loss, cfg.loss_params), prediction
-
-    def validate(model, stream, dates):
-        model.eval()
-        values = []
-        with torch.no_grad():
-            for day in dates:
-                x = advance(stream, day, True)
-                loss, _ = get_loss(model, x, day)
-                if loss is not None:
-                    values.append(loss)
-        if not values:
-            raise ValueError('CostTrace validation contains no valid cross-sections')
-        return float(torch.stack(values).mean())
-
-    def train(model, stream, dates, optimizer, scaler):
-        model.train()
-        optimizer.zero_grad(set_to_none=True)
-        values, pending = [], 0
-        for i, day in enumerate(dates, 1):
-            x = advance(stream, day, True)
-            loss, _ = get_loss(model, x, day)
-            if loss is None:
-                continue
-            scaler.scale(loss / cfg.accum).backward()
-            values.append(loss.detach())
-            pending += 1
-            if pending == cfg.accum:
-                scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
-                scaler.step(optimizer)
-                scaler.update()
-                optimizer.zero_grad(set_to_none=True)
-                pending = 0
-            if i % 100 == 0 or i == len(dates):
-                print(f'train {i}/{len(dates)} date={reader.dates[day]}', flush=True)
-        if pending:
-            scaler.unscale_(optimizer)
-            if pending < cfg.accum:
-                scale = cfg.accum / pending
-                for parameter in model.parameters():
-                    if parameter.grad is not None:
-                        parameter.grad.mul_(scale)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
-            scaler.step(optimizer)
-            scaler.update()
-            optimizer.zero_grad(set_to_none=True)
-        if not values:
-            raise ValueError('CostTrace training contains no valid cross-sections')
-        return float(torch.stack(values).mean())
-
-    predictions, previous_state, rows, model = [], None, [], None
-    try:
-        for window, (train_days, valid_days, test_days) in enumerate(splits, 1):
-            seed_all(cfg.seed + window - 1)
-            stream = CostTraceFeatureStream(len(reader.ticks), raw_cfg, device)
-            # Warm recursive chip state and ring history before the first label day.
-            for day in range(int(train_days[0])):
-                advance(stream, day, day >= max(0, int(train_days[0])-raw_cfg.lookback))
-            initial_state = stream.snapshot()
-            model = CostTraceVLevel(cfg).to(device)
-            if previous_state is not None:
-                model.load_state_dict(previous_state)
-            optimizer = build_optimizer(model, cfg)
-            scheduler = build_scheduler(optimizer, cfg)
-            scaler = torch.amp.GradScaler('cuda', enabled=cfg.amp and device.type == 'cuda')
-            out = root / 'windows' / f'{window:03d}' if isinstance(cfg.split, RollingSplit) else root
-            out.mkdir(parents=True, exist_ok=True)
-            best, best_epoch, logs = float('inf'), 0, []
-            checkpoint = out / 'best_model.pt'
-            for epoch in range(1, cfg.epochs + 1):
-                stream.restore(initial_state)
-                train_loss = train(model, stream, train_days, optimizer, scaler)
-                for day in range(int(train_days[-1])+1, int(valid_days[0])):
-                    advance(stream, day, True)
-                valid_loss = validate(model, stream, valid_days)
-                if scheduler is not None:
-                    scheduler.step(valid_loss)
-                logs.append(dict(epoch=epoch, train_loss=train_loss,
-                                 valid_loss=valid_loss,
-                                 lr=optimizer.param_groups[0]['lr']))
-                pd.DataFrame(logs).to_csv(out / 'train_log.csv', index=False)
-                print(f'window={window} epoch={epoch} train={train_loss:.6f} '
-                      f'valid={valid_loss:.6f}', flush=True)
-                if valid_loss < best:
-                    best, best_epoch = valid_loss, epoch
-                    torch.save(model.state_dict(), checkpoint)
-                if epoch - best_epoch >= cfg.patience:
-                    break
-            model.load_state_dict(torch.load(checkpoint, map_location=device, weights_only=True))
-            previous_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-
-            # Replay deterministic feature state through the test boundary.
-            stream.restore(initial_state)
-            for day in range(int(train_days[0]), int(test_days[0])):
-                advance(stream, day, day >= max(int(train_days[0]), int(test_days[0])-raw_cfg.lookback))
-            alpha = np.full((len(test_days), len(reader.ticks)), np.nan, dtype=np.float32)
-            model.eval()
-            with torch.inference_mode():
-                for row, day in enumerate(test_days):
-                    x = advance(stream, day, True)
-                    alpha[row] = model(x).float().cpu().numpy()
-            predictions.append((np.asarray(test_days), alpha))
-            rows.append(dict(window=window, best_epoch=best_epoch,
-                             valid_loss_best=best, train_days=len(train_days),
-                             valid_days=len(valid_days), test_days=len(test_days)))
-            del optimizer, scheduler, scaler, stream
-            if device.type == 'cuda':
-                torch.cuda.empty_cache()
-        pd.DataFrame(rows).to_csv(root / 'windows.csv', index=False)
-        factor = (f'sjk_costtrace_vlevel_{cfg.split.mode}_{cfg.label_variant}_{cfg.horizon}d'
-                  if cfg.save else None)
-        result = save_results(root, reader, predictions, model,
-                              {'windows': len(splits)}, factor_name=factor)
-        return [dict(model='costtrace_vlevel', **result)]
-    finally:
-        reader.close()
-
-
 def run(cfg, tasks=None):
     """One process, shared bounded CPU blocks, one training worker per task.
 
@@ -281,10 +104,6 @@ def run(cfg, tasks=None):
         planned.append(dict(name=name, device=device, cfg=replace(cfg, models=(name,), device=str(device), loss=loss),
                             spec=input_spec(name, cfg.lookback)))
     cfg = replace(cfg, models=tuple(state['name'] for state in planned))
-    if 'costtrace_vlevel' in names:
-        if len(planned) != 1:
-            raise ValueError('costtrace_vlevel uses a sequential feature stream and must run alone')
-        return run_costtrace_stream(planned[0]['cfg'], planned[0]['device'])
     torch.set_num_threads(cfg.cpu_threads)
     print('Effective shared experiment configuration:', flush=True)
     print(json.dumps(dict(config=asdict(cfg), tasks=[dict(model=s['name'],device=str(s['device'])) for s in planned],
@@ -447,6 +266,7 @@ if __name__ == '__main__':
         horizon=10,
         lookback=40,
         models=('costtrace_vlevel',),
+        data_dir=Path(__file__).resolve().parent / 'data' / 'costtrace_metadata.json',
         device='cuda:0',
         save=True,
     )

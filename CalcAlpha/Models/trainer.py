@@ -68,6 +68,10 @@ def prediction(output):
 
 def batch_loss(model, batch, cfg, device, generator=None):
     """前向仅一次；模型可返回预测张量，或含 pred 及中间结果的字典。"""
+    if batch['x'].get('_warmup', False):
+        with torch.no_grad():
+            forward(model, batch['x'], cfg, device)
+        return None
     target = batch['y']
     if target.numel() == 0 or (cfg.loss != 'model' and target.numel() < 2):
         return None
@@ -113,7 +117,7 @@ def train_epoch(model, loader, optimizer, scaler, cfg, device, progress_label=No
     return mean_loss(losses)
 
 
-@torch.inference_mode()
+@torch.no_grad()
 def valid_loss(model, loader, cfg, device):
     model.eval()
     losses = []
@@ -179,12 +183,15 @@ def fit(model, loaders, cfg, out, device):
     return dict(best_epoch=best_epoch, valid_loss_best=best)
 
 
-@torch.inference_mode()
+@torch.no_grad()
 def predict(model, loader, cfg, device):
     """仅预测 Alpha，不使用未来标签，不计算评价指标。"""
     model.eval()
     dates, alpha = [], []
     for b in loader:
+        if b['x'].get('_warmup', False):
+            forward(model, b['x'], cfg, device)
+            continue
         ids, t = b['ids'].numpy(), b['date_idx']
         a = np.full(len(loader.data.ticks), np.nan, np.float32)
         if len(ids):

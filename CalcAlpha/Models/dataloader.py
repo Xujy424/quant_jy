@@ -34,6 +34,8 @@ class PanelLoader:
 
     def blocks(self):
         """保留原日期随机顺序；关闭缓存时使用单日块。"""
+        if getattr(self.data, 'sequential', False):
+            return [np.array([day]) for day in range(int(self.indices[-1])+1)]
         size = self.cfg.block_size
         blocks = [self.indices[i:i+size] for i in range(0, len(self), size)]
         if self.shuffle:
@@ -50,6 +52,9 @@ class PanelLoader:
     def _block(self, days):
         # 1. 特征与 Mask 统一读取连续日期块
         d = self.data
+        if getattr(d, 'sequential', False):
+            day = int(days[0])
+            return day, {k: self.stage(v) for k,v in d.read_raw(day).items()}
         first, last = int(days.min()), int(days.max())
         dense = {name: (first-window+1, self.stage(a[first-window+1:last+1]))
                  for name, (a, scope, window) in d.dense.items()}
@@ -70,6 +75,16 @@ class PanelLoader:
         d = self.data
         blocks = self.host_blocks if self.host_blocks is not None else prefetch(
             self.blocks(), self._block, self.cfg.prefetch)
+        if getattr(d, 'sequential', False):
+            targets = set(map(int, self.indices))
+            for day, host in blocks:
+                x = {k: v.to(self.device, non_blocking=True) for k,v in host.items()}
+                x['_reset_stream'] = day == 0
+                x['_warmup'] = day not in targets
+                x['_make_events'] = day >= max(0, int(self.indices[0])-d.lookback)
+                yield dict(x=x, y=torch.from_numpy(d.raw_label(day)) if day in targets else torch.empty(0),
+                           ids=torch.arange(len(d.ticks)), date_idx=day)
+            return
         for days, host, group_host, ids, ptr, stock_index in blocks:
             # 4. 每块一次传输；多日个股数据在设备端转换为 [N,T,...]
             dense = {}
