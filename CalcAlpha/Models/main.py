@@ -122,7 +122,7 @@ def run_costtrace_stream(cfg, device):
     def validate(model, stream, dates):
         model.eval()
         values = []
-        with torch.inference_mode():
+        with torch.no_grad():
             for day in dates:
                 x = advance(stream, day, True)
                 loss, _ = get_loss(model, x, day)

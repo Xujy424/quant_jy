@@ -191,7 +191,9 @@ class CostTraceFeatureStream:
             torch.log(torch.gather(price,1,low_ix).clamp_min(1e-8)/anchor[:,None].clamp_min(1e-8)),
             torch.log(end_price.clamp_min(1e-8)/anchor[:,None].clamp_min(1e-8)),
             score_value, low_ix/(slots-1)),dim=-1)
-        metadata = torch.nan_to_num(metadata).to(torch.float16)
+        # Keep metadata finite when storing it in the half-precision feature ring.
+        metadata = torch.nan_to_num(metadata, nan=0., posinf=20., neginf=-20.)
+        metadata = metadata.clamp(-20., 20.).to(torch.float16)
         return maps, metadata, valid_event
 
     @torch.no_grad()

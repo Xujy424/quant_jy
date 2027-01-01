@@ -1,0 +1,123 @@
+"""Shared Hawkess configuration, fit cache and history-runner helpers.
+
+Factor implementations inherit CalcFactor.base.core.FactorBase directly and
+compose a HawkesEngine for Level-2 loading and cached model fits.
+"""
+from dataclasses import dataclass
+
+import numpy as np
+
+from CalcFactor.Hawkess.events import L2DayReader, event_stream
+from CalcFactor.Hawkess.hawkes import fit_hawkes
+
+
+MODEL_TYPES = {
+    "add": (("add", 1), ("add", -1)),
+    "add_buy": (("add", 1),),
+    "add_sell": (("add", -1),),
+    "price_up": (("price_up", 0),),
+    "price_down": (("price_down", 0),),
+    "add_trade_cancel": (("add", 1), ("add", -1), ("cancel", 1),
+                         ("cancel", -1), ("trade", 1), ("trade", -1)),
+    "trade_price": (("trade", 1), ("trade", -1), ("price_up", 0), ("price_down", 0)),
+    "cancel_add": (("cancel", 1), ("cancel", -1), ("add", 1), ("add", -1)),
+    "cancel_add_buy": (("cancel", 1), ("add", 1)),
+    "cancel_add_sell": (("cancel", -1), ("add", -1)),
+    "order_trade": (("add", 1), ("add", -1), ("trade", 1), ("trade", -1)),
+}
+SIZE_MODELS = {"add_size": ("add", 0), "trade_size": ("trade", 1),
+               "cancel_size": ("cancel", 2), "trade_size_price": ("trade", 1),
+               "cancel_big_add": ("cancel", 2)}
+
+
+@dataclass(frozen=True)
+class HawkessConfig:
+    big_order_quantile: float = .90
+    min_events: int = 12
+    beta_grid: tuple = (.02, .05, .1, .2)
+    finite_horizon_seconds: float = 300.0
+    snapshot_interval: str = "1m"
+    snapshot_topn: int = 10
+
+class HawkesEngine:
+    """Compose L2 event preparation and cached Hawkes fits into a factor."""
+    def __init__(self, localdata, *, l2_root=None):
+        self.reader = L2DayReader(localdata, root=l2_root)
+        self.axis = self.reader.axis
+        self._cache = {}
+
+    def calculate(self, factor, asof, params):
+        values = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
+        for i, ticker in enumerate(self.axis.ticks):
+            fit, stream = self.fit_for(asof, ticker, params, model=factor.model)
+            if fit is not None:
+                values[i] = factor.value(fit, stream, params)
+        return values
+
+    def calculate_summary(self, factor, asof, params):
+        values = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
+        summary = self.reader.daily_summary(asof)
+        if summary is None:
+            return values
+        for i, ticker in enumerate(self.axis.ticks):
+            events = summary.get(int(str(ticker).zfill(6)))
+            if events is not None:
+                values[i] = factor.summary_value(events, ticker, params)
+        return values
+
+    def fit_for(self, day, ticker, params, model="add"):
+        key = (self.axis.date_position(day), int(ticker), model, params)
+        if key in self._cache:
+            return self._cache[key]
+        uses_price = model in {"trade_price", "trade_size_price", "price_up", "price_down"}
+        raw = self.reader.read(day, ticker,
+                               snapshot_interval=params.snapshot_interval if uses_price else None,
+                               snapshot_topn=params.snapshot_topn)
+        if raw is None:
+            return None, None
+        if model in MODEL_TYPES:
+            types = MODEL_TYPES[model]
+        elif model in SIZE_MODELS:
+            kind, code = SIZE_MODELS[model]
+            amount = raw["price"] * raw["qty"]
+            selected = raw["event"] == code
+            if not selected.any():
+                self._cache[key] = (None, None)
+                return None, None
+            threshold = np.quantile(amount[selected], params.big_order_quantile)
+            types = ((kind, 1, threshold), (kind, -1, threshold),
+                     (kind, 1, (0.0, threshold)), (kind, -1, (0.0, threshold)))
+            if model == "cancel_big_add":
+                types += (("add", 1), ("add", -1))
+            elif model == "trade_size_price":
+                types += (("price_up", 0), ("price_down", 0))
+        else:
+            raise ValueError(f"unknown Hawkes model: {model}")
+        stream = event_stream(raw, types)
+        fit = None
+        if stream is not None:
+            t, k, _amount, _side, duration = stream
+            fit = fit_hawkes(t, k, len(types), duration=duration,
+                             beta_grid=params.beta_grid, min_events=params.min_events)
+        self._cache[key] = (fit, stream)
+        # A single daily cross-section can span many tickers; cap retained arrays.
+        if len(self._cache) > max(2048, self.axis.tick_count * 2):
+            self._cache.clear()
+        return fit, stream
+
+
+def safe_ratio(a, b, eps=1e-12):
+    return float(a / b) if np.isfinite(a) and np.isfinite(b) and abs(b) > eps else np.nan
+
+
+def run_factor(factor_class, root=None, start=None, end=None, *, save=True, l2_root=None,
+               params=None):
+    from GetData import DataPool
+    from UpdateData.config import ROOT
+    from CalcFactor.base.run import run_history
+    with DataPool(ROOT if root is None else root, asset="stock") as localdata:
+        dates = localdata.axis.trade_dates
+        factor = factor_class(params or HawkessConfig(), localdata=localdata, l2_root=l2_root)
+        return run_history(factor, dates[0] if start is None else start,
+                           dates[-1] if end is None else end, save=save)
+
