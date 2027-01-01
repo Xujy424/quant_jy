@@ -99,7 +99,12 @@ def train_epoch(model, loader, optimizer, scaler, cfg, device, progress_label=No
         scaler.update()
         optimizer.zero_grad(set_to_none=True)
 
-    for i, b in enumerate(loader, 1):
+    i = 0
+    for b in loader:
+        if b['x'].get('_warmup', False):
+            batch_loss(model, b, cfg, device)
+            continue
+        i += 1
         loss = batch_loss(model, b, cfg, device)
         if loss is not None:
             scaler.scale(loss/cfg.accum).backward()
