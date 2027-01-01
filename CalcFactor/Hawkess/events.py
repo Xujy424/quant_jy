@@ -2,6 +2,8 @@
 from pathlib import Path
 from datetime import time
 from collections import defaultdict
+import os
+from time import perf_counter
 
 import numpy as np
 import polars as pl
@@ -22,7 +24,7 @@ def continuous_time_expr(column="TransactTime"):
 
 
 class L2DayReader:
-    def __init__(self, localdata, *, root=None, batch_size=32):
+    def __init__(self, localdata, *, root=None, batch_size=2048):
         self.localdata = localdata
         self.axis = localdata.axis
         self.root = Path(root) if root else Path(localdata.root) / localdata.asset / "l2"
@@ -190,22 +192,34 @@ class L2DayReader:
             for row in totals.iter_rows(named=True): output[int(row["SecurityID"])][int(row["Side"])]=float(row["remaining"])
         return dict(output)
 
-    def read(self, day, ticker, *, snapshot_interval=None, snapshot_topn=10):
+    def read(self, day, ticker, *, event_kinds=("add", "trade", "cancel"),
+             snapshot_interval=None, snapshot_topn=10):
         date = str(self.axis.trade_dates[self.axis.date_position(day)]).replace("-", "")
         folder = self.root / "proc" / date
         code = int(str(ticker).zfill(6))
         exchange = "sh" if str(code).startswith("6") else "sz"
+        event_kinds = tuple(sorted(set(event_kinds)))
         position = int(self.axis.tick_positions(str(code))[0])
         batch = position // self.batch_size
-        batch_key = (date, exchange, batch)
-        if batch_key != self._active_batch:
+        batch_key = (date, exchange, batch, event_kinds)
+        active_group = (date, batch, event_kinds)
+        if active_group != self._active_batch:
             self._cache.clear()
-            self._active_batch = batch_key
+            self._active_batch = active_group
         if batch_key not in self._cache:
             lo = batch * self.batch_size
             codes = [int(x) for x in self.axis.ticks[lo:lo + self.batch_size]
                      if ("sh" if str(x).zfill(6).startswith("6") else "sz") == exchange]
-            self._cache[batch_key] = self._load_batch(folder, exchange, codes)
+            profile = os.getenv("HAWKESS_PROFILE") == "1"
+            started = perf_counter() if profile else 0.0
+            if profile:
+                print(f"\\n[L2 batch start] date={date} exchange={exchange} batch={batch} "
+                      f"stocks={len(codes)} files={','.join(event_kinds)}", flush=True)
+            self._cache[batch_key] = self._load_batch(folder, exchange, codes, event_kinds)
+            if profile:
+                print(f"[L2 batch done] date={date} exchange={exchange} batch={batch} "
+                      f"seconds={perf_counter() - started:.2f} stocks_with_events={len(self._cache[batch_key])}",
+                      flush=True)
         base = self._cache[batch_key].get(code)
         if snapshot_interval is None:
             return base
@@ -276,19 +290,33 @@ class L2DayReader:
         jump = np.abs(change[keep])
         return event_time, direction, jump
 
-    def _load_batch(self, folder, exchange, codes):
-        paths = [folder / f"{exchange}{suffix}.pq" for suffix in ("wt", "cj", "cancel")]
+    def _load_batch(self, folder, exchange, codes, event_kinds=("add", "trade", "cancel")):
+        file_specs = (("add", "wt", 0), ("trade", "cj", 1), ("cancel", "cancel", 2))
+        selected = [(kind, folder / f"{exchange}{suffix}.pq", event)
+                    for kind, suffix, event in file_specs if kind in event_kinds]
+        paths = [path for _, path, _ in selected]
         if not all(p.is_file() for p in paths):
             return {}
-        frames = [pl.scan_parquet(path).filter(pl.col("SecurityID").is_in(codes))
-                  .collect(engine="streaming") for path in paths]
+        columns = ["SecurityID", "TransactTime", "Side", "Price", "OrderQty"]
+        frames = [
+            pl.scan_parquet(path)
+            .filter(pl.col("SecurityID").is_in(codes) & continuous_time_expr()
+                    & pl.col("Side").is_in([1, -1]))
+            .select(columns)
+            .collect(engine="streaming")
+            for _, path, _ in selected
+        ]
         records = {}
-        by_security = []
-        for frame in frames:
-            by_security.append({int(g["SecurityID"][0]): g for g in frame.partition_by("SecurityID", maintain_order=True)})
+        by_kind = {
+            kind: {int(g["SecurityID"][0]): g
+                   for g in frame.partition_by("SecurityID", maintain_order=True)}
+            for (kind, _, _), frame in zip(selected, frames)
+        }
         for code in codes:
             rows = []
-            wt, cj, cancel = [groups.get(code, pl.DataFrame()) for groups in by_security]
+            wt = by_kind.get("add", {}).get(code, pl.DataFrame())
+            cj = by_kind.get("trade", {}).get(code, pl.DataFrame())
+            cancel = by_kind.get("cancel", {}).get(code, pl.DataFrame())
 
             def append(frame, side_col, typ, *, price_col="Price", qty_col="OrderQty"):
                 if frame.is_empty():
@@ -305,10 +333,13 @@ class L2DayReader:
                 if len(indices):
                     rows.append((sec[indices], side[indices], price[indices], qty[indices], np.full(len(indices), typ, dtype=np.int8)))
 
-            append(wt, "Side", 0)
-            append(cj, "Side", 1)
+            if "add" in event_kinds:
+                append(wt, "Side", 0)
+            if "trade" in event_kinds:
+                append(cj, "Side", 1)
             # SH cancel rows carry Side and actual remaining cancel quantity.
-            append(cancel, "Side", 2)
+            if "cancel" in event_kinds:
+                append(cancel, "Side", 2)
             if not rows:
                 continue
             out = {key: np.concatenate([row[i] for row in rows]) for i, key in enumerate(("time", "side", "price", "qty", "event"))}

@@ -49,7 +49,10 @@ class HawkessConfig:
 class HawkesEngine:
     """Compose L2 event preparation and cached Hawkes fits into a factor."""
     def __init__(self, localdata, *, l2_root=None):
-        self.reader = L2DayReader(localdata, root=l2_root)
+        batch_setting = os.getenv("HAWKESS_BATCH_SIZE", "2048")
+        batch_size = (localdata.axis.tick_count if batch_setting.lower() == "all"
+                      else int(batch_setting))
+        self.reader = L2DayReader(localdata, root=l2_root, batch_size=batch_size)
         self.axis = self.reader.axis
         self._cache = {}
         self.profile = os.getenv("HAWKESS_PROFILE") == "1"
@@ -85,9 +88,15 @@ class HawkesEngine:
             if self.profile:
                 self.profile_counts["fit_cache_hit"] += 1
             return self._cache[key]
+        if model in MODEL_TYPES:
+            event_kinds = tuple({kind for kind, _side, *_rest in MODEL_TYPES[model]
+                                 if kind in {"add", "trade", "cancel"}})
+        else:
+            kind, _code = SIZE_MODELS[model]
+            event_kinds = (kind, "add") if model == "cancel_big_add" else (kind,)
         started = perf_counter() if self.profile else 0.0
         uses_price = model in {"trade_price", "trade_size_price", "price_up", "price_down"}
-        raw = self.reader.read(day, ticker,
+        raw = self.reader.read(day, ticker, event_kinds=event_kinds,
                                snapshot_interval=params.snapshot_interval if uses_price else None,
                                snapshot_topn=params.snapshot_topn)
         if self.profile:
