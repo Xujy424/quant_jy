@@ -446,6 +446,7 @@ if __name__ == '__main__':
         output=Path(__file__).resolve().parent / 'outputs' / 'costtrace_vlevel_h10',
         horizon=10,
         lookback=40,
+        models=('costtrace_vlevel',),
         device='cuda:0',
         save=True,
     )
