@@ -4,6 +4,10 @@ Factor implementations inherit CalcFactor.base.core.FactorBase directly and
 compose a HawkesEngine for Level-2 loading and cached model fits.
 """
 from dataclasses import dataclass
+from pathlib import Path
+import sys
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import numpy as np
 

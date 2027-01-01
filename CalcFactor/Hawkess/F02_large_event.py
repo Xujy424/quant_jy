@@ -7,6 +7,10 @@ cancels (C), or large cancels followed by same-side replenishment (R).
 guidance multiple V, and M-family ratios/log-odds/imbalance.
 """
 from dataclasses import dataclass
+from pathlib import Path
+import sys
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import numpy as np
 from CalcFactor.base.core import FactorBase
 

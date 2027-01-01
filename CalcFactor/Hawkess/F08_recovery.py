@@ -1,4 +1,8 @@
 """Grouped F21 cancel/add recovery and withdrawal-response variants."""
+from pathlib import Path
+import sys
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import numpy as np
 from CalcFactor.base.core import FactorBase
 from CalcFactor.Hawkess.runtime import HawkessConfig, HawkesEngine,run_factor

@@ -1,4 +1,8 @@
 """Size-split price transmission families F29/F30/F31 with side variants."""
+from pathlib import Path
+import sys
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import numpy as np
 from CalcFactor.base.core import FactorBase
 from CalcFactor.Hawkess.runtime import HawkessConfig, HawkesEngine,run_factor,safe_ratio

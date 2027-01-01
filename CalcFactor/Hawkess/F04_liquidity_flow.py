@@ -1,4 +1,8 @@
 """Grouped daily liquidity/flow families F7 and F14-F19, including variants."""
+from pathlib import Path
+import sys
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import numpy as np
 from CalcFactor.base.core import FactorBase
 from CalcFactor.Hawkess.runtime import HawkesEngine, HawkessConfig, run_factor, safe_ratio
