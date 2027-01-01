@@ -76,21 +76,51 @@ def fit_hawkes(times, kinds, dimension, *, duration=None, beta_grid=(.02, .05, .
         def unpack(x):
             return np.exp(x[:d]), x[d:].reshape(d, d)
 
-        def objective(x):
+        def objective_and_gradient(x):
             mu, a = unpack(x)
-            if _spectral_radius(a) >= stability:
-                return 1e6 + 1e5 * (_spectral_radius(a) - stability + 1e-4) ** 2
+            if d == 2:
+                gap = np.sqrt(max(((a[0, 0] - a[1, 1]) / 2) ** 2
+                                  + a[0, 1] * a[1, 0], 0.0))
+                radius = float((a[0, 0] + a[1, 1]) / 2 + gap)
+            else:
+                radius = _spectral_radius(a)
+            if radius >= stability:
+                if d == 2:
+                    if gap > 1e-12:
+                        radius_gradient = np.array([
+                            [.5 + (a[0, 0] - a[1, 1]) / (4 * gap), a[1, 0] / (2 * gap)],
+                            [a[0, 1] / (2 * gap), .5 - (a[0, 0] - a[1, 1]) / (4 * gap)],
+                        ])
+                    else:
+                        radius_gradient = np.eye(2) * .5
+                else:
+                    values, left_vectors = np.linalg.eig(a.T)
+                    index = int(np.argmin(np.abs(values - radius)))
+                    left = np.real(left_vectors[:, index])
+                    right_values, right_vectors = np.linalg.eig(a)
+                    index = int(np.argmin(np.abs(right_values - radius)))
+                    right = np.real(right_vectors[:, index])
+                    scale = float(left @ right)
+                    radius_gradient = (np.outer(left, right) / scale if abs(scale) > 1e-12
+                                       else np.zeros_like(a))
+                delta = radius - stability + 1e-4
+                gradient = np.r_[np.zeros(d), 2e5 * delta * radius_gradient.ravel()]
+                return 1e6 + 1e5 * delta ** 2, gradient
             intensity = mu[k] + beta * np.einsum("ij,ij->i", a[k], states, optimize=False)
             if np.any(intensity <= 0) or not np.all(np.isfinite(intensity)):
-                return 1e100
+                return 1e100, np.zeros(d + d * d)
             compensator = mu.sum() * end + np.sum(a * source_integral[None, :])
-            return float(compensator - np.log(intensity).sum())
+            inverse = 1.0 / intensity
+            grad_mu = mu * (end - np.bincount(k, weights=inverse, minlength=d))
+            grad_a = np.broadcast_to(source_integral, (d, d)).copy()
+            np.add.at(grad_a, k, -beta * states * inverse[:, None])
+            return float(compensator - np.log(intensity).sum()), np.r_[grad_mu, grad_a.ravel()]
 
         baseline0 = np.maximum(counts / end * .65, 1e-8)
         x0 = np.r_[np.log(baseline0), np.full(d * d, np.log(.01))]
         # A is optimized directly, not in log coordinates.
         bounds = [(-24, 12)] * d + [(0, stability)] * (d * d)
-        result = minimize(objective, x0, method="L-BFGS-B", bounds=bounds,
+        result = minimize(objective_and_gradient, x0, method="L-BFGS-B", jac=True, bounds=bounds,
                           options={"maxiter": maxiter, "ftol": 1e-9})
         mu, a = unpack(result.x)
         rho = _spectral_radius(a)

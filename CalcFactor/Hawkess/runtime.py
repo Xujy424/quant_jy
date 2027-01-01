@@ -4,8 +4,11 @@ Factor implementations inherit CalcFactor.base.core.FactorBase directly and
 compose a HawkesEngine for Level-2 loading and cached model fits.
 """
 from dataclasses import dataclass
+from collections import defaultdict
+import os
 from pathlib import Path
 import sys
+from time import perf_counter
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -49,6 +52,13 @@ class HawkesEngine:
         self.reader = L2DayReader(localdata, root=l2_root)
         self.axis = self.reader.axis
         self._cache = {}
+        self.profile = os.getenv("HAWKESS_PROFILE") == "1"
+        self.timings = defaultdict(float)
+        self.profile_counts = defaultdict(int)
+
+    def reset_profile(self):
+        self.timings.clear()
+        self.profile_counts.clear()
 
     def calculate(self, factor, asof, params):
         values = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
@@ -72,11 +82,17 @@ class HawkesEngine:
     def fit_for(self, day, ticker, params, model="add"):
         key = (self.axis.date_position(day), int(ticker), model, params)
         if key in self._cache:
+            if self.profile:
+                self.profile_counts["fit_cache_hit"] += 1
             return self._cache[key]
+        started = perf_counter() if self.profile else 0.0
         uses_price = model in {"trade_price", "trade_size_price", "price_up", "price_down"}
         raw = self.reader.read(day, ticker,
                                snapshot_interval=params.snapshot_interval if uses_price else None,
                                snapshot_topn=params.snapshot_topn)
+        if self.profile:
+            self.timings["l2_read_and_batch_load"] += perf_counter() - started
+            self.profile_counts["ticker_requests"] += 1
         if raw is None:
             return None, None
         if model in MODEL_TYPES:
@@ -97,12 +113,19 @@ class HawkesEngine:
                 types += (("price_up", 0), ("price_down", 0))
         else:
             raise ValueError(f"unknown Hawkes model: {model}")
+        started = perf_counter() if self.profile else 0.0
         stream = event_stream(raw, types)
+        if self.profile:
+            self.timings["event_stream"] += perf_counter() - started
         fit = None
         if stream is not None:
             t, k, _amount, _side, duration = stream
+            started = perf_counter() if self.profile else 0.0
             fit = fit_hawkes(t, k, len(types), duration=duration,
                              beta_grid=params.beta_grid, min_events=params.min_events)
+            if self.profile:
+                self.timings["hawkes_fit"] += perf_counter() - started
+                self.profile_counts["streams_fitted"] += 1
         self._cache[key] = (fit, stream)
         # A single daily cross-section can span many tickers; cap retained arrays.
         if len(self._cache) > max(2048, self.axis.tick_count * 2):

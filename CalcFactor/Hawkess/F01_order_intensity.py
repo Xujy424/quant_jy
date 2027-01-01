@@ -1,6 +1,8 @@
 """Grouped order-flow Hawkes variants F1-F4 and F2 subfamilies."""
+import os
 from pathlib import Path
 import sys
+from time import perf_counter
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import numpy as np
@@ -40,6 +42,10 @@ class OrderIntensityFactor(FactorBase):
             return buy + sell
         return buy if self.side=="B" else sell if self.side=="S" else buy-sell
     def calculate(self,asof,params,external=None):
+        profile = self.engine.profile
+        started = perf_counter() if profile else 0.0
+        if profile:
+            self.engine.reset_profile()
         out=np.full(self.axis.tick_count,np.nan,dtype=np.float32)
         for i,ticker in enumerate(self.axis.ticks):
             if self.metric in {"F4.T","F4.M"}:
@@ -53,9 +59,17 @@ class OrderIntensityFactor(FactorBase):
             fit,stream=self.engine.fit_for(asof,ticker,params,model="add")
             if fit is None:continue
             out[i]=self.value(fit,stream,params)
+        if profile:
+            elapsed = perf_counter() - started
+            parts = " ".join(f"{key}={value:.2f}s" for key, value in self.engine.timings.items())
+            counts = " ".join(f"{key}={value}" for key, value in self.engine.profile_counts.items())
+            print(f"\\n[Hawkess profile {asof}] total={elapsed:.2f}s {parts} {counts}", flush=True)
         return out
 
 def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="F1",side="D"):
     return run_factor(lambda p,**kw:OrderIntensityFactor(p,**kw,metric=metric,side=side),root,start,end,
                       save=save,l2_root=l2_root,params=HawkessConfig())
-if __name__=="__main__": main(start="2024-01-01",end="2026-09-30",metric="F1",side="D")
+if __name__=="__main__":
+    main(start=os.getenv("HAWKESS_START", "2024-01-01"),
+         end=os.getenv("HAWKESS_END", "2026-09-30"),
+         metric="F1", side="D")
