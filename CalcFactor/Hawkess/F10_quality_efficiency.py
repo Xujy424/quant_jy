@@ -1,4 +1,5 @@
 """Grouped F8/F9 transmission, absorption, F25 efficiency and FQ composite variants."""
+from functools import partial
 from pathlib import Path
 import sys
 if __package__ in (None, ""):
@@ -56,7 +57,7 @@ class QualityAndEfficiency(FactorBase):
             sell=a[1,1]*fit.decay_time*sell_dir*sell_unit
         return buy if self.side=="B" else sell if self.side=="S" else buy-sell
 
-def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="F25",side="D"):
-    return run_factor(lambda p,**kw:QualityAndEfficiency(p,**kw,metric=metric,side=side),root,start,end,
-                      save=save,l2_root=l2_root,params=HawkessConfig())
+def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="F25",side="D", gpus=None):
+    return run_factor(partial(QualityAndEfficiency, metric=metric,side=side),root,start,end,
+                      save=save,l2_root=l2_root,gpus=gpus, params=HawkessConfig())
 if __name__=="__main__": main(start="2024-01-01",end="2026-09-30",metric="FQ",side="D")

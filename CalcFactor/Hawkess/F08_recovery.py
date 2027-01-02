@@ -1,4 +1,5 @@
 """Grouped F21 cancel/add recovery and withdrawal-response variants."""
+from functools import partial
 from pathlib import Path
 import sys
 if __package__ in (None, ""):
@@ -52,7 +53,7 @@ class F21Recovery(FactorBase):
         if self.metric=="RET" and self.side=="D": return sell-buy
         return buy if self.side=="B" else sell if self.side=="S" else buy-sell
 
-def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="REC",side="D"):
-    return run_factor(lambda p,**kw:F21Recovery(p,**kw,metric=metric,side=side),root,start,end,
-                      save=save,l2_root=l2_root,params=HawkessConfig())
+def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="REC",side="D", gpus=None):
+    return run_factor(partial(F21Recovery, metric=metric,side=side),root,start,end,
+                      save=save,l2_root=l2_root,gpus=gpus, params=HawkessConfig())
 if __name__=="__main__": main(start="2024-01-01",end="2026-09-30",metric="REC",side="D")

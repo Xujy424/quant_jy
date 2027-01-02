@@ -44,3 +44,7 @@ F01 可通过 `main(start=..., end=..., gpus=(0, 2, 4, 6))` 指定 CUDA 卡，
 或直接运行脚本并设置 `HAWKESS_GPUS=0,2,4,6`。日期按交易日数量均分，
 每卡依次处理自己的连续窗口。GPU 路径需要支持 CUDA 的 PyTorch 和 Numba。
 F1–F3 的二维模型使用 GPU 批量拟合，F4 的单变量模型沿用 CPU 拟合。
+
+F03 的 OFI 也通过同一二维 GPU 拟合入口计算。其他含 Hawkes 拟合的脚本
+可通过 `main(gpus=(...))` 复用日期窗口调度，其现有求解路径仍在 CPU 上运行。
+F05 和 F06 的 Polars 聚合沿用原入口。

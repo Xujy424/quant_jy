@@ -15,7 +15,7 @@ if __package__ in (None, ""):
 import numpy as np
 
 from CalcFactor.Hawkess.events import L2DayReader, event_stream
-from CalcFactor.Hawkess.hawkes import fit_hawkes
+from CalcFactor.Hawkess.hawkes import fit_hawkes, fit_hawkes_batch_gpu
 
 
 MODEL_TYPES = {
@@ -54,6 +54,7 @@ class HawkesEngine:
                       else int(batch_setting))
         self.reader = L2DayReader(localdata, root=l2_root, batch_size=batch_size)
         self.axis = self.reader.axis
+        self.device = None
         self._cache = {}
         self.profile = os.getenv("HAWKESS_PROFILE") == "1"
         self.timings = defaultdict(float)
@@ -63,7 +64,28 @@ class HawkesEngine:
         self.timings.clear()
         self.profile_counts.clear()
 
+    def calculate_gpu(self, factor, day, params, *, model, device):
+        # 整理当前交易日各股事件，保留股票轴的位置。
+        self.reader.batch_size = self.axis.tick_count
+        types = MODEL_TYPES[model]
+        event_kinds = tuple(dict.fromkeys(kind for kind, _ in types))
+        streams = []
+        values = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
+        for i, ticker in enumerate(self.axis.ticks):
+            raw = self.reader.read(day, ticker, event_kinds=event_kinds)
+            stream = event_stream(raw, types)
+            if stream is not None and len(stream[0]) >= max(params.min_events, 4):
+                streams.append((i, stream))
+
+        # 批量拟合后调用因子自己的公式，恢复股票轴顺序。
+        for i, fit, stream in fit_hawkes_batch_gpu(streams, params, device):
+            if fit is not None:
+                values[i] = factor.value(fit, stream, params)
+        return values
+
     def calculate(self, factor, asof, params):
+        if self.device is not None and factor.model == "add":
+            return self.calculate_gpu(factor, asof, params, model=factor.model, device=self.device)
         values = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
         for i, ticker in enumerate(self.axis.ticks):
             fit, stream = self.fit_for(asof, ticker, params, model=factor.model)
@@ -152,7 +174,8 @@ def _gpu_window(factory, root, dates, l2_root, params, gpu):
 
     # 每个进程在指定 GPU 上逐日计算，返回按交易日排列的结果。
     with DataPool(root, asset="stock") as localdata:
-        factor = factory(params, localdata=localdata, l2_root=l2_root, device=f"cuda:{gpu}")
+        factor = factory(params, localdata=localdata, l2_root=l2_root)
+        factor.engine.device = f"cuda:{gpu}"
         return np.stack([factor(day) for day in dates])
 
 

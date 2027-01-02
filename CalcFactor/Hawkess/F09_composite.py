@@ -1,4 +1,5 @@
 """F22 recovery-minus-retreat variants."""
+from functools import partial
 from pathlib import Path
 import sys
 if __package__ in (None, ""):
@@ -67,9 +68,9 @@ class F22Factor(FactorBase):
         return result.astype(np.float32)
 
 
-def main(root=None, start=None, end=None, *, save=True, l2_root=None, metric="ORIG"):
-    return run_factor(lambda p, **kw: F22Factor(p, **kw, metric=metric), root, start, end,
-                      save=save, l2_root=l2_root, params=HawkessConfig())
+def main(root=None, start=None, end=None, *, save=True, l2_root=None, metric="ORIG", gpus=None):
+    return run_factor(partial(F22Factor, metric=metric), root, start, end,
+                      save=save, l2_root=l2_root, gpus=gpus, params=HawkessConfig())
 
 
 if __name__ == "__main__":

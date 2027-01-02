@@ -3,6 +3,7 @@
 One script covers cash/fill/cancel notionals and quantity fill/cancel rates,
 with buy/sell/difference variants selected by arguments to ``main``.
 """
+from functools import partial
 from pathlib import Path
 import sys
 if __package__ in (None, ""):
@@ -54,8 +55,8 @@ class F20OrderLifecycle(FactorBase):
             if np.isfinite(value): out[i]=value
         return out
 
-def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="FILL",side="D"):
-    return run_factor(lambda p,**kw:F20OrderLifecycle(p,**kw,metric=metric,side=side),
-                      root,start,end,save=save,l2_root=l2_root,params=HawkessConfig())
+def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="FILL",side="D", gpus=None):
+    return run_factor(partial(F20OrderLifecycle, metric=metric,side=side),
+                      root,start,end,save=save,l2_root=l2_root,gpus=gpus, params=HawkessConfig())
 
 if __name__=="__main__": main(start="2024-01-01",end="2026-09-30",metric="FILL",side="D")

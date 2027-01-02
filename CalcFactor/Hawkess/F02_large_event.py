@@ -94,9 +94,9 @@ class LargeEventPersistence(FactorBase):
         raise ValueError(params.metric)
 
 
-def main(root=None,start=None,end=None,*,save=True,l2_root=None,family="O",metric="A",side="D"):
+def main(root=None,start=None,end=None,*,save=True,l2_root=None,family="O",metric="A",side="D", gpus=None):
     return run_factor(LargeEventPersistence,root,start,end,save=save,l2_root=l2_root,
-                      params=LargeEventConfig(family=family,metric=metric,side=side))
+                      gpus=gpus, params=LargeEventConfig(family=family,metric=metric,side=side))
 
 if __name__=="__main__":
     main(start="2024-01-01",end="2026-09-30",family="O",metric="A")

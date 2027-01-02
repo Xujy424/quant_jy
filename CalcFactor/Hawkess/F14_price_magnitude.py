@@ -1,4 +1,5 @@
 """Finite-horizon log-price-magnitude response, J.B/J.S/J.D variants."""
+from functools import partial
 from pathlib import Path
 import sys
 if __package__ in (None, ""):
@@ -27,7 +28,7 @@ class PriceMagnitudeResponse(FactorBase):
         sell=h[3,1]*down_jump-h[2,1]*up_jump
         return buy if self.side=="B" else sell if self.side=="S" else buy-sell
 
-def main(root=None,start=None,end=None,*,save=True,l2_root=None,side="D"):
-    return run_factor(lambda p,**kw:PriceMagnitudeResponse(p,**kw,side=side),root,start,end,
-                      save=save,l2_root=l2_root,params=HawkessConfig())
+def main(root=None,start=None,end=None,*,save=True,l2_root=None,side="D", gpus=None):
+    return run_factor(partial(PriceMagnitudeResponse, side=side),root,start,end,
+                      save=save,l2_root=l2_root,gpus=gpus, params=HawkessConfig())
 if __name__=="__main__": main(start="2024-01-01",end="2026-09-30",side="D")

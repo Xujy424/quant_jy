@@ -1,4 +1,5 @@
 """F26 original and normalized order-flow absorption variants."""
+from functools import partial
 from pathlib import Path
 import sys
 if __package__ in (None, ""):
@@ -45,9 +46,9 @@ class F26Absorption(FactorBase):
 
 
 def main(root=None, start=None, end=None, *, save=True, l2_root=None,
-         metric="ORIG", side="D"):
-    return run_factor(lambda p, **kw: F26Absorption(p, **kw, metric=metric, side=side),
-                      root, start, end, save=save, l2_root=l2_root, params=HawkessConfig())
+         metric="ORIG", side="D", gpus=None):
+    return run_factor(partial(F26Absorption, metric=metric, side=side),
+                      root, start, end, save=save, l2_root=l2_root, gpus=gpus, params=HawkessConfig())
 
 
 if __name__ == "__main__":
