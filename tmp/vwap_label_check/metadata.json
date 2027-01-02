@@ -1,0 +1,112 @@
+{
+  "source": "localdata",
+  "features": {
+    "close": {
+      "field": "d_essentials/close_adj",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
+    "volume": {
+      "field": "d_essentials/volume",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
+    "amount": {
+      "field": "d_essentials/amount",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
+    "low": {
+      "field": "d_essentials/low_adj",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
+    "high": {
+      "field": "d_essentials/high_adj",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
+    "turnover": {
+      "field": "d_essentials/circ_turnover",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
+    "adjusting_factor": {
+      "field": "d_essentials/adjusting_factor",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
+    "adjusting_const": {
+      "field": "d_essentials/adjusting_const",
+      "axes": [
+        "date",
+        "stock"
+      ]
+    },
+    "minute_price": {
+      "field": "m_essentials/close",
+      "axes": [
+        "date",
+        "minute",
+        "stock"
+      ]
+    },
+    "minute_volume": {
+      "field": "m_essentials/volume",
+      "axes": [
+        "date",
+        "minute",
+        "stock"
+      ]
+    },
+    "minute_amount": {
+      "field": "m_essentials/amount",
+      "axes": [
+        "date",
+        "minute",
+        "stock"
+      ]
+    }
+  },
+  "masks": {},
+  "labels": {
+    "1": {
+      "file": "stock/model_input/sjk/vwap_ret.bin",
+      "dates_file": "stock/model_input/sjk/factor_trade_dates.npy",
+      "ticks_file": "stock/model_input/sjk/stock_tick.npy",
+      "execution_lag": 1,
+      "winsor": [
+        0.01,
+        0.99
+      ],
+      "normalization": "cross_section_zscore"
+    },
+    "5": {
+      "file": "stock/model_input/sjk/vwap_ret_5.bin",
+      "dates_file": "stock/model_input/sjk/factor_trade_dates.npy",
+      "ticks_file": "stock/model_input/sjk/stock_tick.npy",
+      "execution_lag": 1,
+      "winsor": [
+        0.01,
+        0.99
+      ],
+      "normalization": "cross_section_zscore"
+    }
+  },
+  "active_field": "basic/tradable_t",
+  "lookback": 40
+}

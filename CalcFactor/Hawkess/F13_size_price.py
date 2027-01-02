@@ -17,6 +17,7 @@ class SizePriceTransmission(FactorBase):
         self.metric,self.side=metric,side; self.model="trade_size_price"
         self.factor_id=f"{metric}.{side}"; self.name=f"hawkess_{metric.lower().replace('.', '_')}_{side.lower()}"
     def calculate(self, asof, params, external=None):
+        # 按成交金额区分大单和小单，计算价格传导。
         return self.engine.calculate(self, asof, params)
 
     def value(self,fit,stream,params):
@@ -35,6 +36,7 @@ class SizePriceTransmission(FactorBase):
             else: buy,sell=ub-usb,us-uss
         return buy if self.side=="B" else sell if self.side=="S" else buy-sell
 
+# 统一入口，按交易日计算并按配置保存。
 def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="F29.L",side="D", gpus=None):
     return run_factor(partial(SizePriceTransmission, metric=metric,side=side),
                       root,start,end,save=save,l2_root=l2_root,gpus=gpus, params=HawkessConfig())

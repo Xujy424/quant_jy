@@ -3,7 +3,6 @@ from pathlib import Path
 from datetime import time
 from collections import defaultdict
 import os
-from time import perf_counter
 
 import numpy as np
 import polars as pl
@@ -210,16 +209,10 @@ class L2DayReader:
             lo = batch * self.batch_size
             codes = [int(x) for x in self.axis.ticks[lo:lo + self.batch_size]
                      if ("sh" if str(x).zfill(6).startswith("6") else "sz") == exchange]
-            profile = os.getenv("HAWKESS_PROFILE") == "1"
-            started = perf_counter() if profile else 0.0
-            if profile:
-                print(f"\\n[L2 batch start] date={date} exchange={exchange} batch={batch} "
-                      f"stocks={len(codes)} files={','.join(event_kinds)}", flush=True)
+            # 读取大文件前提示当前日期和交易所。
+            if os.getenv("HAWKESS_PROFILE") == "1":
+                print(f"[L2] 读取 {date} {exchange}，第 {batch + 1} 批，{len(codes)} 只股票", flush=True)
             self._cache[batch_key] = self._load_batch(folder, exchange, codes, event_kinds)
-            if profile:
-                print(f"[L2 batch done] date={date} exchange={exchange} batch={batch} "
-                      f"seconds={perf_counter() - started:.2f} stocks_with_events={len(self._cache[batch_key])}",
-                      flush=True)
         base = self._cache[batch_key].get(code)
         if snapshot_interval is None:
             return base
@@ -291,11 +284,11 @@ class L2DayReader:
         return event_time, direction, jump
 
     def _load_batch(self, folder, exchange, codes, event_kinds=("add", "trade", "cancel")):
+        # 按模型所需事件选表，只读组装事件流用到的列。
         file_specs = (("add", "wt", 0), ("trade", "cj", 1), ("cancel", "cancel", 2))
         selected = [(kind, folder / f"{exchange}{suffix}.pq", event)
                     for kind, suffix, event in file_specs if kind in event_kinds]
-        paths = [path for _, path, _ in selected]
-        if not all(p.is_file() for p in paths):
+        if not all(path.is_file() for _, path, _ in selected):
             return {}
         columns = ["SecurityID", "TransactTime", "Side", "Price", "OrderQty"]
         frames = [
@@ -307,42 +300,24 @@ class L2DayReader:
             for _, path, _ in selected
         ]
         records = {}
-        by_kind = {
-            kind: {int(g["SecurityID"][0]): g
-                   for g in frame.partition_by("SecurityID", maintain_order=True)}
-            for (kind, _, _), frame in zip(selected, frames)
-        }
-        for code in codes:
-            rows = []
-            wt = by_kind.get("add", {}).get(code, pl.DataFrame())
-            cj = by_kind.get("trade", {}).get(code, pl.DataFrame())
-            cancel = by_kind.get("cancel", {}).get(code, pl.DataFrame())
-
-            def append(frame, side_col, typ, *, price_col="Price", qty_col="OrderQty"):
-                if frame.is_empty():
-                    return
+        # 只处理实际有记录的股票，统一转换三类事件。
+        by_code = defaultdict(list)
+        for (_, _, event), source in zip(selected, frames):
+            for frame in source.partition_by("SecurityID", maintain_order=True):
                 sec = _seconds(frame["TransactTime"])
-                side = frame[side_col].cast(pl.Int8, strict=False).fill_null(0).to_numpy()
-                price = frame[price_col].cast(pl.Float64, strict=False).fill_null(float("nan")).to_numpy()
-                qty = frame[qty_col].cast(pl.Float64, strict=False).fill_null(float("nan")).to_numpy()
+                side = frame["Side"].cast(pl.Int8, strict=False).fill_null(0).to_numpy()
+                price = frame["Price"].cast(pl.Float64, strict=False).fill_null(float("nan")).to_numpy()
+                qty = frame["OrderQty"].cast(pl.Float64, strict=False).fill_null(float("nan")).to_numpy()
                 valid = np.isfinite(sec) & np.isfinite(price) & (price > 0) & np.isfinite(qty) & (qty > 0) & np.isin(side, [1, -1])
-                # Continuous auction only; excludes opening and closing call auctions.
-                tod = sec % 86400
-                valid &= ((tod > 9 * 3600 + 30 * 60) & (tod <= 11 * 3600 + 30 * 60)) | ((tod >= 13 * 3600) & (tod < 14 * 3600 + 57 * 60))
-                indices = np.where(valid)[0]
-                if len(indices):
-                    rows.append((sec[indices], side[indices], price[indices], qty[indices], np.full(len(indices), typ, dtype=np.int8)))
+                if valid.any():
+                    code = int(frame["SecurityID"][0])
+                    by_code[code].append((sec[valid], side[valid], price[valid], qty[valid],
+                                          np.full(valid.sum(), event, dtype=np.int8)))
 
-            if "add" in event_kinds:
-                append(wt, "Side", 0)
-            if "trade" in event_kinds:
-                append(cj, "Side", 1)
-            # SH cancel rows carry Side and actual remaining cancel quantity.
-            if "cancel" in event_kinds:
-                append(cancel, "Side", 2)
-            if not rows:
-                continue
-            out = {key: np.concatenate([row[i] for row in rows]) for i, key in enumerate(("time", "side", "price", "qty", "event"))}
+        # 合并每只股票的事件，同时间戳按事件类别排序。
+        keys = ("time", "side", "price", "qty", "event")
+        for code, rows in by_code.items():
+            out = dict(zip(keys, map(np.concatenate, zip(*rows))))
             order = np.lexsort((out["event"], out["time"]))
             records[code] = {key: value[order] for key, value in out.items()}
         return records
@@ -351,22 +326,20 @@ class L2DayReader:
 def event_stream(data, types):
     """Map normalized events to Hawkes type IDs: add=0, trade=1, cancel=2.
 
-    ``types`` is a sequence of (event_kind, side) pairs, with event_kind in
-    add/trade/cancel. Returns time in seconds from the first continuous event,
-    type IDs, event amounts and sides.
+    返回相对开盘时间、模型事件编号、事件金额或价格跳幅，以及买卖方向。
     """
     if data is None or (not len(data["time"]) and not len(data.get("snapshot_time", []))):
         return None
+    # 按模型指定的事件顺序编码，并应用方向和金额筛选。
     keys = {"add": 0, "trade": 1, "cancel": 2,
             "price_up": 3, "price_down": 4}
     chosen_t, chosen_k, chosen_a, chosen_s = [], [], [], []
+    order_amount = None
     for idx, item in enumerate(types):
         kind, side = item[:2]
         threshold = item[2] if len(item) > 2 else None
         if kind in {"price_up", "price_down"}:
             if "snapshot_time" not in data:
-                chosen_t.append(np.array([])); chosen_k.append(np.array([], dtype=np.int16))
-                chosen_a.append(np.array([])); chosen_s.append(np.array([], dtype=np.int8))
                 continue
             direction_code = keys[kind]
             mask = data["snapshot_direction"] == direction_code
@@ -375,23 +348,25 @@ def event_stream(data, types):
             chosen_a.append(data["snapshot_jump"][mask])
             chosen_s.append(np.zeros(mask.sum(), dtype=np.int8))
             continue
+        if order_amount is None:
+            order_amount = data["price"] * data["qty"]
         mask = (data["event"] == keys[kind]) & (data["side"] == side)
         if threshold is not None:
-            event_amount = data["price"] * data["qty"]
             if isinstance(threshold, tuple):
-                mask &= (event_amount >= threshold[0]) & (event_amount < threshold[1])
+                mask &= (order_amount >= threshold[0]) & (order_amount < threshold[1])
             else:
-                mask &= event_amount >= threshold
-        chosen_t.append(data["time"][mask]); chosen_k.append(np.full(mask.sum(), idx, dtype=np.int16))
-        chosen_a.append((data["price"] * data["qty"])[mask]); chosen_s.append(data["side"][mask])
-    t = np.concatenate(chosen_t) if chosen_t else np.array([])
-    k = np.concatenate(chosen_k) if chosen_k else np.array([], dtype=np.int16)
-    amount = np.concatenate(chosen_a) if chosen_a else np.array([])
-    side = np.concatenate(chosen_s) if chosen_s else np.array([], dtype=np.int8)
+                mask &= order_amount >= threshold
+        chosen_t.append(data["time"][mask])
+        chosen_k.append(np.full(mask.sum(), idx, dtype=np.int16))
+        chosen_a.append(order_amount[mask])
+        chosen_s.append(data["side"][mask])
+    if not chosen_t:
+        return None
+    t, k, amount, side = map(np.concatenate, (chosen_t, chosen_k, chosen_a, chosen_s))
     if not len(t):
         return None
     order = np.argsort(t, kind="stable")
-    # Keep the lunch break in elapsed time so Hawkes memory decays across it.
+    # 保留午休的真实时间间隔，让模型状态在午休期间继续衰减。
     session_start = 9 * 3600 + 30 * 60
     session_end = 14 * 3600 + 57 * 60
     return t[order] - session_start, k[order], amount[order], side[order], float(session_end - session_start)

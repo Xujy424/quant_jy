@@ -31,7 +31,16 @@ def prepare(output=None):
     minute = {"minute_price": "close", "minute_volume": "volume", "minute_amount": "amount"}
     fields = {k: {"field": "d_essentials/"+v, "axes": ["date", "stock"]} for k,v in daily.items()}
     fields.update({k: {"field": "m_essentials/"+v, "axes": ["date", "minute", "stock"]} for k,v in minute.items()})
-    meta = dict(source="localdata", features=fields, masks={}, label_field="close",
+    # 复用其他模型的 VWAP 收益：收益文件已包含持有期，信号日只向后偏移一行。
+    label_root = "stock/model_input/sjk"
+    labels = {
+        str(horizon): dict(file=f"{label_root}/{file}",
+                           dates_file=f"{label_root}/factor_trade_dates.npy",
+                           ticks_file=f"{label_root}/stock_tick.npy",
+                           execution_lag=1, winsor=[.01, .99], normalization="cross_section_zscore")
+        for horizon, file in ((1, "vwap_ret.bin"), (5, "vwap_ret_5.bin"))
+    }
+    meta = dict(source="localdata", features=fields, masks={}, labels=labels,
                 active_field="basic/tradable_t", lookback=40)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(meta, indent=2), encoding="utf-8")

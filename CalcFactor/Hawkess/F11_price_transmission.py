@@ -36,6 +36,7 @@ class PriceTransmission(FactorBase):
             return buy if self.side=="B" else sell
         return buy if self.side=="B" else sell if self.side=="S" else buy-sell
     def calculate(self,asof,params,external=None):
+        # 按指标选择联合传导拟合或价格事件单变量拟合。
         if self.metric not in {"F27.A","F27.T","F27.M"}:
             return self.engine.calculate(self, asof, params)
         out=np.full(self.axis.tick_count,np.nan,dtype=np.float32)
@@ -49,6 +50,7 @@ class PriceTransmission(FactorBase):
             out[i]=b if self.side=="B" else s if self.side=="S" else b-s
         return out
 
+# 统一入口，按交易日计算并按配置保存。
 def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="F23",side="D", gpus=None):
     return run_factor(partial(PriceTransmission, metric=metric,side=side),root,start,end,
                       save=save,l2_root=l2_root,gpus=gpus, params=HawkessConfig())

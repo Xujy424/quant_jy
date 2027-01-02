@@ -34,6 +34,7 @@ class F22Factor(FactorBase):
         self.name = f"hawkess_f22_{metric.lower()}"
 
     def calculate(self, asof, params, external=None):
+        # 组合恢复强度与撤退率，得到当日截面值。
         recovery = np.full(self.axis.tick_count, np.nan)
         retreat = np.full(self.axis.tick_count, np.nan)
         base_retreat = np.full(self.axis.tick_count, np.nan)
@@ -68,6 +69,7 @@ class F22Factor(FactorBase):
         return result.astype(np.float32)
 
 
+# 统一入口，按交易日计算并按配置保存。
 def main(root=None, start=None, end=None, *, save=True, l2_root=None, metric="ORIG", gpus=None):
     return run_factor(partial(F22Factor, metric=metric), root, start, end,
                       save=save, l2_root=l2_root, gpus=gpus, params=HawkessConfig())

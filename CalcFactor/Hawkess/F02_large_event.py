@@ -46,6 +46,7 @@ class LargeEventPersistence(FactorBase):
                       "C": "cancel_size", "R": "cancel_big_add"}[params.family]
 
     def calculate(self, asof, params, external=None):
+        # 按大额委托、成交或撤单类型选择拟合模型。
         return self.engine.calculate(self, asof, params)
 
     def value(self, fit, stream, params):
@@ -94,6 +95,7 @@ class LargeEventPersistence(FactorBase):
         raise ValueError(params.metric)
 
 
+# 统一入口，按交易日计算并按配置保存。
 def main(root=None,start=None,end=None,*,save=True,l2_root=None,family="O",metric="A",side="D", gpus=None):
     return run_factor(LargeEventPersistence,root,start,end,save=save,l2_root=l2_root,
                       gpus=gpus, params=LargeEventConfig(family=family,metric=metric,side=side))

@@ -4,11 +4,10 @@ Factor implementations inherit CalcFactor.base.core.FactorBase directly and
 compose a HawkesEngine for Level-2 loading and cached model fits.
 """
 from dataclasses import dataclass
-from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import sys
-from time import perf_counter
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -56,13 +55,6 @@ class HawkesEngine:
         self.axis = self.reader.axis
         self.device = None
         self._cache = {}
-        self.profile = os.getenv("HAWKESS_PROFILE") == "1"
-        self.timings = defaultdict(float)
-        self.profile_counts = defaultdict(int)
-
-    def reset_profile(self):
-        self.timings.clear()
-        self.profile_counts.clear()
 
     def calculate_gpu(self, factor, day, params, *, model, device):
         # 整理当前交易日各股事件，保留股票轴的位置。
@@ -86,12 +78,20 @@ class HawkesEngine:
     def calculate(self, factor, asof, params):
         if self.device is not None and factor.model == "add":
             return self.calculate_gpu(factor, asof, params, model=factor.model, device=self.device)
-        values = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
-        for i, ticker in enumerate(self.axis.ticks):
+
+        def value_for(ticker):
             fit, stream = self.fit_for(asof, ticker, params, model=factor.model)
-            if fit is not None:
-                values[i] = factor.value(fit, stream, params)
-        return values
+            return np.nan if fit is None else factor.value(fit, stream, params)
+
+        # 主线程先读齐委托数据，工作线程复用内存里的数组。
+        workers = int(os.getenv("HAWKESS_WORKERS", "4"))
+        if factor.model == "add" and workers > 1 and self.reader.batch_size >= self.axis.tick_count:
+            for ticker in self.axis.ticks:
+                self.reader.read(asof, ticker, event_kinds=("add",))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                return np.fromiter(pool.map(value_for, self.axis.ticks), dtype=np.float32)
+
+        return np.fromiter(map(value_for, self.axis.ticks), dtype=np.float32)
 
     def calculate_summary(self, factor, asof, params):
         values = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
@@ -105,31 +105,26 @@ class HawkesEngine:
         return values
 
     def fit_for(self, day, ticker, params, model="add"):
+        # 复用同日、同股、同模型的拟合结果。
         key = (self.axis.date_position(day), int(ticker), model, params)
         if key in self._cache:
-            if self.profile:
-                self.profile_counts["fit_cache_hit"] += 1
             return self._cache[key]
-        if model in MODEL_TYPES:
-            event_kinds = tuple({kind for kind, _side, *_rest in MODEL_TYPES[model]
+        # 按模型读取所需事件，价格模型额外读取快照。
+        types = MODEL_TYPES.get(model)
+        if types is not None:
+            event_kinds = tuple({kind for kind, _side in types
                                  if kind in {"add", "trade", "cancel"}})
         else:
-            kind, _code = SIZE_MODELS[model]
+            kind, code = SIZE_MODELS[model]
             event_kinds = (kind, "add") if model == "cancel_big_add" else (kind,)
-        started = perf_counter() if self.profile else 0.0
         uses_price = model in {"trade_price", "trade_size_price", "price_up", "price_down"}
         raw = self.reader.read(day, ticker, event_kinds=event_kinds,
                                snapshot_interval=params.snapshot_interval if uses_price else None,
                                snapshot_topn=params.snapshot_topn)
-        if self.profile:
-            self.timings["l2_read_and_batch_load"] += perf_counter() - started
-            self.profile_counts["ticker_requests"] += 1
         if raw is None:
             return None, None
-        if model in MODEL_TYPES:
-            types = MODEL_TYPES[model]
-        elif model in SIZE_MODELS:
-            kind, code = SIZE_MODELS[model]
+        # 大小单模型按当日该股的事件金额确定分组阈值。
+        if types is None:
             amount = raw["price"] * raw["qty"]
             selected = raw["event"] == code
             if not selected.any():
@@ -142,22 +137,14 @@ class HawkesEngine:
                 types += (("add", 1), ("add", -1))
             elif model == "trade_size_price":
                 types += (("price_up", 0), ("price_down", 0))
-        else:
-            raise ValueError(f"unknown Hawkes model: {model}")
-        started = perf_counter() if self.profile else 0.0
+        # 事件流统一交给 Hawkes 求解器。
         stream = event_stream(raw, types)
-        if self.profile:
-            self.timings["event_stream"] += perf_counter() - started
         fit = None
         if stream is not None:
             t, k, _amount, _side, duration = stream
-            started = perf_counter() if self.profile else 0.0
             fit = fit_hawkes(t, k, len(types), duration=duration,
                              beta_grid=params.beta_grid, min_events=params.min_events,
                              assume_sorted=True)
-            if self.profile:
-                self.timings["hawkes_fit"] += perf_counter() - started
-                self.profile_counts["streams_fitted"] += 1
         self._cache[key] = (fit, stream)
         # A single daily cross-section can span many tickers; cap retained arrays.
         if len(self._cache) > max(2048, self.axis.tick_count * 2):

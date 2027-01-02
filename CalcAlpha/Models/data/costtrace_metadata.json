@@ -83,7 +83,30 @@
     }
   },
   "masks": {},
-  "label_field": "close",
+  "labels": {
+    "1": {
+      "file": "stock/model_input/sjk/vwap_ret.bin",
+      "dates_file": "stock/model_input/sjk/factor_trade_dates.npy",
+      "ticks_file": "stock/model_input/sjk/stock_tick.npy",
+      "execution_lag": 1,
+      "winsor": [
+        0.01,
+        0.99
+      ],
+      "normalization": "cross_section_zscore"
+    },
+    "5": {
+      "file": "stock/model_input/sjk/vwap_ret_5.bin",
+      "dates_file": "stock/model_input/sjk/factor_trade_dates.npy",
+      "ticks_file": "stock/model_input/sjk/stock_tick.npy",
+      "execution_lag": 1,
+      "winsor": [
+        0.01,
+        0.99
+      ],
+      "normalization": "cross_section_zscore"
+    }
+  },
   "active_field": "basic/tradable_t",
   "lookback": 40
 }

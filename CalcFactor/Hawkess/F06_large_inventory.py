@@ -15,6 +15,7 @@ class F17LargePassiveInventory(FactorBase):
         if side not in {"B","S","D"}: raise ValueError("side must be B/S/D")
         self.side=side; self.factor_id=f"F17.STOCK.{side}"; self.name=f"hawkess_f17_stock_{side.lower()}"
     def calculate(self,asof,params,external=None):
+        # 按原始大单编号关联成交和撤单，计算剩余库存。
         out=np.full(self.axis.tick_count,np.nan,dtype=np.float32)
         stock=self.reader.daily_large_stock(asof,params.big_order_quantile)
         if stock is None:return out
@@ -25,6 +26,7 @@ class F17LargePassiveInventory(FactorBase):
             out[i]=buy if self.side=="B" else sell if self.side=="S" else buy-sell
         return out
 
+# 统一入口，按交易日计算并按配置保存。
 def main(root=None,start=None,end=None,*,save=True,l2_root=None,side="D"):
     return run_factor(lambda p,**kw:F17LargePassiveInventory(p,**kw,side=side),root,start,end,
                       save=save,l2_root=l2_root,params=HawkessConfig())

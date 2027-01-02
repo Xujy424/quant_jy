@@ -19,6 +19,7 @@ class OrderFlowImbalance(FactorBase):
         self.factor_id=f"OFI.{variant}"
         self.name=f"hawkess_ofi_{variant.lower()}"
     def calculate(self,asof,params,external=None):
+        # 拟合买卖新增委托，供分钟强度差计算使用。
         return self.engine.calculate(self, asof, params)
 
     def value(self, fit, stream, params):
@@ -32,6 +33,7 @@ class OrderFlowImbalance(FactorBase):
             return delta.mean()
         return np.mean(delta / np.maximum(intensity.sum(axis=1), 1e-12))
 
+# 统一入口，按交易日计算并按配置保存。
 def main(root=None,start=None,end=None,*,save=True,l2_root=None,variant="D", gpus=None):
     return run_factor(partial(OrderFlowImbalance, variant=variant),root,start,end,
                       save=save,l2_root=l2_root,gpus=gpus, params=HawkessConfig())

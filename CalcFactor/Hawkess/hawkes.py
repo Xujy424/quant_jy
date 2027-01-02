@@ -27,21 +27,22 @@ class HawkesFit:
         return 1.0 / self.beta
 
 
+def _event_states(times, kinds, dimension, beta):
+    # CPU 和 GPU 共用同一套事件状态递推，Numba 可用时编译加速。
+    states = np.empty((len(times), dimension), dtype=np.float64)
+    state = np.zeros(dimension, dtype=np.float64)
+    previous = 0.0
+    for i in range(len(times)):
+        ti = times[i]
+        state *= np.exp(-beta * (ti - previous))
+        states[i] = state
+        state[kinds[i]] += 1.0
+        previous = ti
+    return states
+
+
 if njit is not None:
-    @njit(nogil=True)
-    def _states_numba(times, kinds, dimension, beta):
-        states = np.zeros((len(times), dimension), dtype=np.float64)
-        state = np.zeros(dimension, dtype=np.float64)
-        previous = 0.0
-        for i in range(len(times)):
-            ti = times[i]
-            decay = np.exp(-beta * (ti - previous))
-            for source in range(dimension):
-                state[source] *= decay
-                states[i, source] = state[source]
-            state[kinds[i]] += 1.0
-            previous = ti
-        return states
+    _event_states = njit(nogil=True)(_event_states)
 
     @njit(nogil=True)
     def _objective_gradient_2d(x, states, kinds, beta, end, source_integral, stability):
@@ -127,17 +128,7 @@ def fit_hawkes(times, kinds, dimension, *, duration=None, beta_grid=(.02, .05, .
         # The event-history recursion depends on beta, but not on optimizer
         # parameters. Build it once per beta instead of replaying every event
         # for each L-BFGS objective evaluation.
-        if njit is not None:
-            states = _states_numba(t, k, d, beta)
-        else:
-            states = np.empty((len(t), d), dtype=np.float64)
-            state = np.zeros(d, dtype=np.float64)
-            previous = 0.0
-            for i, (ti, ki) in enumerate(zip(t, k)):
-                state *= np.exp(-beta * (ti - previous))
-                states[i] = state
-                state[ki] += 1.0
-                previous = ti
+        states = _event_states(t, k, d, beta)
         end_basis = -np.expm1(-beta * np.maximum(end - t, 0.0))
         source_integral = np.bincount(k, weights=end_basis, minlength=d)
 
@@ -277,7 +268,7 @@ def _fit_group(group, params, device, torch):
         design = np.zeros((batch, 2, width, 3))
         integral = np.empty((batch, 3))
         for i, (_, (times, kinds, _, _, end)) in enumerate(group):
-            states = _states_numba(times, kinds.astype(np.int64), 2, beta)
+            states = _event_states(times, kinds.astype(np.int64), 2, beta)
             for side in range(2):
                 n = counts[i, side]
                 design[i, side, :n, 0] = 1

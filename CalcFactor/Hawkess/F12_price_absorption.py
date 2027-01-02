@@ -37,6 +37,7 @@ class F26Absorption(FactorBase):
         return buy if self.side == "B" else sell if self.side == "S" else sell - buy
 
     def calculate(self, asof, params, external=None):
+        # 用成交金额及净价格响应计算吸收比。
         values = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
         for i, ticker in enumerate(self.axis.ticks):
             fit, stream = self.engine.fit_for(asof, ticker, params, model=self.model)
@@ -45,6 +46,7 @@ class F26Absorption(FactorBase):
         return values
 
 
+# 统一入口，按交易日计算并按配置保存。
 def main(root=None, start=None, end=None, *, save=True, l2_root=None,
          metric="ORIG", side="D", gpus=None):
     return run_factor(partial(F26Absorption, metric=metric, side=side),

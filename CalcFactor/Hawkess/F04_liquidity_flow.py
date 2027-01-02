@@ -53,6 +53,7 @@ class LiquidityFlowFactor(FactorBase):
         if self.side=="S": return s
         return b-s
     def calculate(self,asof,params,external=None):
+        # 按指标选择事件统计或 Hawkes 基础强度。
         if self.metric not in {"F14.BASE","F15.BASE","F16.BASE","F16.RAW.BASE"}:
             return self.engine.calculate_summary(self, asof, params)
         out=np.full(self.axis.tick_count,np.nan,dtype=np.float32)
@@ -65,6 +66,7 @@ class LiquidityFlowFactor(FactorBase):
             else: out[i]=b if self.metric=="F14.BASE" else s if self.metric=="F15.BASE" else s-b
         return out
 
+# 统一入口，按交易日计算并按配置保存。
 def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="F7",side="D", gpus=None):
     return run_factor(partial(LiquidityFlowFactor, metric=metric,side=side),root,start,end,
                       save=save,l2_root=l2_root,gpus=gpus, params=HawkessConfig())

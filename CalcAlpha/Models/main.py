@@ -209,7 +209,7 @@ if __name__ == '__main__':
     costtrace_cfg = replace(
         make_config(),
         data_dir=Path(__file__).resolve().parent / 'data' / 'costtrace_metadata.json',
-        output=Path(__file__).resolve().parent / 'outputs' / 'costtrace_vlevel_h10',
-        models=('costtrace_vlevel',), horizon=10, lookback=40, device='cuda:0',
+        output=Path(__file__).resolve().parent / 'outputs' / 'costtrace_vlevel_h1',
+        models=('costtrace_vlevel',), horizon=1, lookback=40, device='cuda:0',
     )
     run(costtrace_cfg)

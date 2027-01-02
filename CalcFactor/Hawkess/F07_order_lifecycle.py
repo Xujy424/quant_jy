@@ -24,6 +24,7 @@ class F20OrderLifecycle(FactorBase):
         self.name=f"hawkess_f20_{metric.lower()}_{side.lower()}"
 
     def calculate(self,asof,params,external=None):
+        # 按指标选择订单关联统计或委托到成交的激发强度。
         out=np.full(self.axis.tick_count,np.nan,dtype=np.float32)
         if self.metric in {"G","OPP","REV"}:
             for i,ticker in enumerate(self.axis.ticks):
@@ -55,6 +56,7 @@ class F20OrderLifecycle(FactorBase):
             if np.isfinite(value): out[i]=value
         return out
 
+# 统一入口，按交易日计算并按配置保存。
 def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="FILL",side="D", gpus=None):
     return run_factor(partial(F20OrderLifecycle, metric=metric,side=side),
                       root,start,end,save=save,l2_root=l2_root,gpus=gpus, params=HawkessConfig())

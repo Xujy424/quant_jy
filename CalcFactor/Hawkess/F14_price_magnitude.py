@@ -16,6 +16,7 @@ class PriceMagnitudeResponse(FactorBase):
         self.side=side; self.factor_id=f"J.{side}"; self.name=f"hawkess_j_{side.lower()}"
         self.model="trade_price"
     def calculate(self, asof, params, external=None):
+        # 用有限时间窗内的激发和价格跳幅计算响应。
         return self.engine.calculate(self, asof, params)
 
     def value(self,fit,stream,params):
@@ -28,6 +29,7 @@ class PriceMagnitudeResponse(FactorBase):
         sell=h[3,1]*down_jump-h[2,1]*up_jump
         return buy if self.side=="B" else sell if self.side=="S" else buy-sell
 
+# 统一入口，按交易日计算并按配置保存。
 def main(root=None,start=None,end=None,*,save=True,l2_root=None,side="D", gpus=None):
     return run_factor(partial(PriceMagnitudeResponse, side=side),root,start,end,
                       save=save,l2_root=l2_root,gpus=gpus, params=HawkessConfig())

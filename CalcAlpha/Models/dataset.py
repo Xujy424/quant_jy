@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 
 class FactorView:
@@ -75,6 +76,23 @@ class PanelDataset:
         self.lookback = self.meta['lookback']
         self.raw = {name: self.pool.load(spec['field']) for name, spec in self.meta['features'].items()}
         self.active = self.pool.load(self.meta['active_field'])
+        self._open_vwap_labels()
+
+    def _open_vwap_labels(self):
+        # VWAP 文件使用 SJK 原始轴，不能按 localdata 的日期和股票位置直接读取。
+        from CalcAlpha.baseline.data_utils import load_binary
+        self.label_spec = self.meta['labels'][str(self.horizon)]
+        root = self.pool.root
+        dates = pd.to_datetime(np.load(root / self.label_spec['dates_file'], allow_pickle=True))
+        ticks = np.char.strip(np.load(root / self.label_spec['ticks_file'], allow_pickle=True).astype(str))
+        self.vwap_returns = load_binary(root / self.label_spec['file'], (len(dates), len(ticks)))
+        self.label_date_count = int(dates.notna().sum())
+        self.label_rows = pd.Index(dates[:self.label_date_count]).get_indexer(pd.DatetimeIndex(self.dates))
+        source_ids = np.flatnonzero((np.char.str_len(ticks) == 6) & np.char.isdigit(ticks) & (ticks != '000000'))
+        positions = pd.Index(ticks[source_ids]).get_indexer(self.ticks)
+        self.label_columns = np.full(len(self.ticks), -1, dtype=np.int64)
+        matched = positions >= 0
+        self.label_columns[matched] = source_ids[positions[matched]]
 
     def read_raw(self, day):
         # 3. 按日取数：日频 [D,N] -> [N]；分钟频 [D,241,N] -> [241,N]。
@@ -83,17 +101,22 @@ class PanelDataset:
                 for name, array in self.raw.items()}
 
     def raw_label(self, day):
-        # 4. 只在当日可交易、收益有效的股票中标准化，未来数据不足时保留 NaN。
-        close = self.raw[self.meta['label_field']]
+        # 4. 与原 prepare 一致：VWAP 收益偏移一行，去极值后做截面 zscore。
         result = np.full(len(self.ticks), np.nan, dtype=np.float32)
-        if day+self.horizon >= len(self.dates):
+        row = int(self.label_rows[day])
+        if row < 0 or row+self.label_spec['execution_lag'] >= self.label_date_count:
             return result
-        now, future = close[day, :len(self.ticks)], close[day+self.horizon, :len(self.ticks)]
-        with np.errstate(divide='ignore', invalid='ignore'):
-            ret = np.log(future.astype(np.float64)/now)
-        valid = np.isfinite(ret) & (now > 0) & (future > 0) & (self.active[day, :len(self.ticks)] == 1)
+        matched = self.label_columns >= 0
+        returns = np.full(len(self.ticks), np.nan, dtype=np.float64)
+        returns[matched] = self.vwap_returns[row+self.label_spec['execution_lag'], self.label_columns[matched]]
+        valid = np.isfinite(returns) & (self.active[day, :len(self.ticks)] == 1)
+        values = returns[valid]
         if valid.sum() > 1:
-            result[valid] = (ret[valid]-ret[valid].mean()) / max(ret[valid].std(), 1e-8)
+            np.clip(values, *np.quantile(values, self.label_spec['winsor']), out=values)
+            values -= values.mean()
+            scale = values.std()
+            if np.isfinite(scale) and scale > 0:
+                result[valid] = values/scale
         return result
 
     def select_factors(self, train, threshold=0.1):
