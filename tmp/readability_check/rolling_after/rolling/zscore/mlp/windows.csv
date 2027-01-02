@@ -1,0 +1,3 @@
+window,warm_start,best_epoch,valid_loss_best,train_start,train_end,train_days,train_label_end,valid_start,valid_end,valid_days,valid_label_end,test_start,test_end,test_days
+1,random,1,0.876000165939331,2020-01-03,2020-01-07,5,2020-01-08,2020-01-09,2020-01-11,3,2020-01-12,2020-01-13,2020-01-18,6
+2,windows/001/best_model.pt,1,1.0829734802246094,2020-01-09,2020-01-13,5,2020-01-14,2020-01-15,2020-01-17,3,2020-01-18,2020-01-19,2020-01-24,6

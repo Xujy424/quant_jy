@@ -1,0 +1,105 @@
+Effective shared experiment configuration:
+{
+  "config": {
+    "data_dir": "D:\\3. projects\\xjy\\quant_jy\\tmp\\readability_check\\prepared",
+    "output": "D:\\3. projects\\xjy\\quant_jy\\tmp\\readability_check\\rolling_before",
+    "models": [
+      "mlp"
+    ],
+    "horizon": 1,
+    "label_variant": "zscore",
+    "save": false,
+    "lookback": 2,
+    "split": {
+      "first_test": "2020-01-13",
+      "test_end": "2020-01-24",
+      "train_days": 5,
+      "valid_days": 3,
+      "test_days": 6,
+      "mode": "rolling"
+    },
+    "hidden": 8,
+    "heads": 4,
+    "layers": 1,
+    "gat_layers": 1,
+    "dropout": 0,
+    "loss": "ccc",
+    "loss_params": {},
+    "lgb_params": {},
+    "optimizer": "adamw",
+    "scheduler": null,
+    "scheduler_params": {
+      "factor": 0.5,
+      "patience": 2,
+      "threshold": 1e-05,
+      "threshold_mode": "abs",
+      "min_lr": 1e-06
+    },
+    "epochs": 2,
+    "patience": 2,
+    "lr": 0.0001,
+    "weight_decay": 0.05,
+    "accum": 3,
+    "seed": 42,
+    "device": "cpu",
+    "cpu_threads": 1,
+    "amp": false,
+    "block_size": 3,
+    "gpu_cache": true,
+    "prefetch": true
+  },
+  "tasks": [
+    {
+      "model": "mlp",
+      "device": "cpu"
+    }
+  ],
+  "execution": "shared CPU blocks; concurrent model workers; phase synchronization"
+}
+shared window=1/2 models=1 train/valid/test=[5, 3, 6] longest_history=1
+[window=1/2 mlp cpu epoch=1] loading; warmup_days=0 target_days=5
+[window=1/2 mlp cpu epoch=1] target 1/5 date=2020-01-06 elapsed=0.0s
+[window=1/2 mlp cpu epoch=1] target 5/5 date=2020-01-04 elapsed=0.0s
+shared window=1/2 phase=train epoch=1 models=1 CPU_blocks_read=5
+[('mlp',) cpu valid] loading; warmup_days=0 target_days=3
+[('mlp',) cpu valid] target 1/3 date=2020-01-09 elapsed=0.0s
+[('mlp',) cpu valid] target 3/3 date=2020-01-11 elapsed=0.0s
+shared window=1/2 phase=valid epoch=1 models=1 CPU_blocks_read=3
+window=1/2 mlp epoch=1 train=1.089323 valid=0.876000
+[window=1/2 mlp cpu epoch=2] loading; warmup_days=0 target_days=5
+[window=1/2 mlp cpu epoch=2] target 1/5 date=2020-01-04 elapsed=0.0s
+[window=1/2 mlp cpu epoch=2] target 5/5 date=2020-01-07 elapsed=0.0s
+shared window=1/2 phase=train epoch=2 models=1 CPU_blocks_read=5
+[('mlp',) cpu valid] loading; warmup_days=0 target_days=3
+[('mlp',) cpu valid] target 1/3 date=2020-01-09 elapsed=0.0s
+[('mlp',) cpu valid] target 3/3 date=2020-01-11 elapsed=0.0s
+shared window=1/2 phase=valid epoch=2 models=1 CPU_blocks_read=3
+window=1/2 mlp epoch=2 train=1.089041 valid=0.876175
+[('mlp',) cpu predict] loading; warmup_days=0 target_days=6
+[('mlp',) cpu predict] target 1/6 date=2020-01-13 elapsed=0.0s
+[('mlp',) cpu predict] target 6/6 date=2020-01-18 elapsed=0.0s
+shared window=1/2 phase=test epoch=1 models=1 CPU_blocks_read=6
+shared window=2/2 models=1 train/valid/test=[5, 3, 6] longest_history=1
+[window=2/2 mlp cpu epoch=1] loading; warmup_days=0 target_days=5
+[window=2/2 mlp cpu epoch=1] target 1/5 date=2020-01-12 elapsed=0.0s
+[window=2/2 mlp cpu epoch=1] target 5/5 date=2020-01-10 elapsed=0.0s
+shared window=2/2 phase=train epoch=1 models=1 CPU_blocks_read=5
+[('mlp',) cpu valid] loading; warmup_days=0 target_days=3
+[('mlp',) cpu valid] target 1/3 date=2020-01-15 elapsed=0.0s
+[('mlp',) cpu valid] target 3/3 date=2020-01-17 elapsed=0.0s
+shared window=2/2 phase=valid epoch=1 models=1 CPU_blocks_read=3
+window=2/2 mlp epoch=1 train=0.916489 valid=1.082973
+[window=2/2 mlp cpu epoch=2] loading; warmup_days=0 target_days=5
+[window=2/2 mlp cpu epoch=2] target 1/5 date=2020-01-10 elapsed=0.0s
+[window=2/2 mlp cpu epoch=2] target 5/5 date=2020-01-13 elapsed=0.0s
+shared window=2/2 phase=train epoch=2 models=1 CPU_blocks_read=5
+[('mlp',) cpu valid] loading; warmup_days=0 target_days=3
+[('mlp',) cpu valid] target 1/3 date=2020-01-15 elapsed=0.0s
+[('mlp',) cpu valid] target 3/3 date=2020-01-17 elapsed=0.0s
+shared window=2/2 phase=valid epoch=2 models=1 CPU_blocks_read=3
+window=2/2 mlp epoch=2 train=0.915571 valid=1.083202
+[('mlp',) cpu predict] loading; warmup_days=0 target_days=6
+[('mlp',) cpu predict] target 1/6 date=2020-01-19 elapsed=0.0s
+[('mlp',) cpu predict] target 6/6 date=2020-01-24 elapsed=0.0s
+shared window=2/2 phase=test epoch=1 models=1 CPU_blocks_read=6
+{'parameters': 57, 'predicted_days': 12, 'windows': 2}

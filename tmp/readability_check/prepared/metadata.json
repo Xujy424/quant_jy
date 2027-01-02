@@ -1,0 +1,1 @@
+{"features": {"pv": {"file": "pv.npy", "scope": "stock", "factor_coverage": "coverage.npy"}, "fund": {"file": "fund.npy", "scope": "stock"}}, "masks": {"active": {"file": "active.npy"}, "pv_fund": {"file": "pv_fund.npy", "scope": "stock"}}, "labels": {"1": {"file": "label.npy"}}}

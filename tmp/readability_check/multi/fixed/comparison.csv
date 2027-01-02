@@ -1,0 +1,3 @@
+model,parameters,predicted_days,best_epoch,valid_loss_best
+mlp,49,4,1,0.8760552406311035
+gru_base,585,4,1,1.1524678468704224

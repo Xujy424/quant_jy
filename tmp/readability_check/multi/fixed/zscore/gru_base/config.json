@@ -1,0 +1,82 @@
+{
+  "data_dir": "D:\\3. projects\\xjy\\quant_jy\\tmp\\readability_check\\prepared",
+  "output": "D:\\3. projects\\xjy\\quant_jy\\tmp\\readability_check\\multi",
+  "models": [
+    "gru_base"
+  ],
+  "horizon": 1,
+  "label_variant": "zscore",
+  "save": false,
+  "lookback": 2,
+  "split": {
+    "start": null,
+    "train_end": "2020-01-08",
+    "valid_end": "2020-01-12",
+    "test_end": "2020-01-16",
+    "mode": "fixed"
+  },
+  "hidden": 8,
+  "heads": 4,
+  "layers": 1,
+  "gat_layers": 1,
+  "dropout": 0,
+  "loss": "ccc",
+  "loss_params": {},
+  "lgb_params": {},
+  "optimizer": "adamw",
+  "scheduler": null,
+  "scheduler_params": {
+    "factor": 0.5,
+    "patience": 2,
+    "threshold": 1e-05,
+    "threshold_mode": "abs",
+    "min_lr": 1e-06
+  },
+  "epochs": 1,
+  "patience": 2,
+  "lr": 0.0001,
+  "weight_decay": 0.05,
+  "accum": 3,
+  "seed": 42,
+  "device": "cpu",
+  "cpu_threads": 1,
+  "amp": false,
+  "block_size": 3,
+  "gpu_cache": true,
+  "prefetch": true,
+  "model_name": "gru_base",
+  "prepared_metadata": {
+    "features": {
+      "pv": {
+        "file": "pv.npy",
+        "scope": "stock",
+        "factor_coverage": "coverage.npy"
+      },
+      "fund": {
+        "file": "fund.npy",
+        "scope": "stock"
+      }
+    },
+    "masks": {
+      "active": {
+        "file": "active.npy"
+      },
+      "pv_fund": {
+        "file": "pv_fund.npy",
+        "scope": "stock"
+      }
+    },
+    "labels": {
+      "1": {
+        "file": "label.npy"
+      }
+    }
+  },
+  "windows": {
+    "pv": 2,
+    "fund": 2
+  },
+  "mask_windows": {
+    "pv_fund": 2
+  }
+}
