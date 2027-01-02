@@ -1,6 +1,7 @@
 """Grouped order-flow Hawkes variants F1-F4 and F2 subfamilies."""
 import os
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -11,12 +12,13 @@ from CalcFactor.base.core import FactorBase
 from CalcFactor.Hawkess.runtime import HawkessConfig, HawkesEngine,run_factor,safe_ratio
 
 class OrderIntensityFactor(FactorBase):
-    def __init__(self,params,*,localdata,connection=None,l2_root=None,metric="F1",side="D"):
+    def __init__(self,params,*,localdata,connection=None,l2_root=None,metric="F1",side="D",device=None):
         super().__init__(params, localdata=localdata, connection=connection)
         self.engine = HawkesEngine(localdata, l2_root=l2_root)
+        self.device = device
         # F1-F4 only need order additions. One exchange-wide array load avoids
         # rescanning the same unsorted parquet row groups for each stock batch.
-        if "HAWKESS_BATCH_SIZE" not in os.environ:
+        if device is not None or "HAWKESS_BATCH_SIZE" not in os.environ:
             self.engine.reader.batch_size = self.axis.tick_count
         valid={"F1","F2.CROSS","F2.NET","F2.W","F2.SHARE","F2.CROSS_SUM","F3","F3.N","F4.T","F4.M"}
         if metric not in valid or side not in {"B","S","D"}: raise ValueError("invalid order-intensity metric/side")
@@ -47,6 +49,8 @@ class OrderIntensityFactor(FactorBase):
             return buy + sell
         return buy if self.side=="B" else sell if self.side=="S" else buy-sell
     def calculate(self,asof,params,external=None):
+        if self.device is not None and self.metric not in {"F4.T", "F4.M"}:
+            return self.calculate_gpu(asof, params)
         profile = self.engine.profile
         started = perf_counter() if profile else 0.0
         if profile:
@@ -94,10 +98,32 @@ class OrderIntensityFactor(FactorBase):
             print(f"\\n[Hawkess profile {asof}] total={elapsed:.2f}s {parts} {counts}", flush=True)
         return out
 
-def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="F1",side="D"):
-    return run_factor(lambda p,**kw:OrderIntensityFactor(p,**kw,metric=metric,side=side),root,start,end,
-                      save=save,l2_root=l2_root,params=HawkessConfig())
+    def calculate_gpu(self, asof, params):
+        from CalcFactor.Hawkess.events import event_stream
+        from CalcFactor.Hawkess.gpu import fit_batch
+        from CalcFactor.Hawkess.runtime import MODEL_TYPES
+
+        # 先整理当天各股完整的委托事件，再分批交给当前 GPU。
+        streams = []
+        out = np.full(self.axis.tick_count, np.nan, dtype=np.float32)
+        for i, ticker in enumerate(self.axis.ticks):
+            raw = self.engine.reader.read(asof, ticker, event_kinds=("add",))
+            stream = event_stream(raw, MODEL_TYPES["add"])
+            if stream is not None and len(stream[0]) >= max(params.min_events, 4):
+                streams.append((i, stream))
+        for i, fit, stream in fit_batch(streams, params, self.device):
+            if fit is not None:
+                out[i] = self.value(fit, stream, params)
+        return out
+
+
+def main(root=None,start=None,end=None,*,save=True,l2_root=None,metric="F1",side="D",gpus=None):
+    factory = partial(OrderIntensityFactor, metric=metric, side=side)
+    return run_factor(factory,root,start,end,save=save,l2_root=l2_root,
+                      params=HawkessConfig(),gpus=gpus)
 if __name__=="__main__":
     main(start=os.getenv("HAWKESS_START", "2024-01-01"),
          end=os.getenv("HAWKESS_END", "2026-09-30"),
-         metric="F1", side="D")
+         metric="F1", side="D",
+         gpus=tuple(map(int, os.getenv("HAWKESS_GPUS", "").split(",")))
+         if os.getenv("HAWKESS_GPUS") else None)

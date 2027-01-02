@@ -147,14 +147,51 @@ def safe_ratio(a, b, eps=1e-12):
     return float(a / b) if np.isfinite(a) and np.isfinite(b) and abs(b) > eps else np.nan
 
 
+def _gpu_window(factory, root, dates, l2_root, params, gpu):
+    from GetData import DataPool
+
+    # 每个进程在指定 GPU 上逐日计算，返回按交易日排列的结果。
+    with DataPool(root, asset="stock") as localdata:
+        factor = factory(params, localdata=localdata, l2_root=l2_root, device=f"cuda:{gpu}")
+        return np.stack([factor(day) for day in dates])
+
+
 def run_factor(factor_class, root=None, start=None, end=None, *, save=True, l2_root=None,
-               params=None):
+               params=None, gpus=None):
     from GetData import DataPool
     from UpdateData.config import ROOT
     from CalcFactor.base.run import run_history
-    with DataPool(ROOT if root is None else root, asset="stock") as localdata:
+    from CalcFactor.base.core import factor_matrix
+    root = ROOT if root is None else root
+    params = params or HawkessConfig()
+    with DataPool(root, asset="stock") as localdata:
         dates = localdata.axis.trade_dates
-        factor = factor_class(params or HawkessConfig(), localdata=localdata, l2_root=l2_root)
-        return run_history(factor, dates[0] if start is None else start,
-                           dates[-1] if end is None else end, save=save)
+        factor = factor_class(params, localdata=localdata, l2_root=l2_root)
+        start = dates[0] if start is None else np.datetime64(start, "D")
+        end = dates[-1] if end is None else np.datetime64(end, "D")
+        if not gpus:
+            return run_history(factor, start, end, save=save)
+
+        from concurrent.futures import ProcessPoolExecutor
+        from multiprocessing import get_context
+
+        # 按交易日数量均分连续窗口，每张卡只接收一个窗口。
+        left, right = dates.searchsorted(start), dates.searchsorted(end, side="right")
+        selected = dates[left:right]
+        devices = tuple(dict.fromkeys(gpus))[:len(selected)]
+        if not devices:
+            return run_history(factor, start, end, save=save)
+        windows = np.array_split(selected, len(devices))
+        with ProcessPoolExecutor(len(devices), mp_context=get_context("spawn")) as pool:
+            jobs = [pool.submit(_gpu_window, factor_class, root, days, l2_root, params, gpu)
+                    for gpu, days in zip(devices, windows)]
+            result = np.concatenate([job.result() for job in jobs])
+
+        # 所有窗口完成后，由主进程统一更新因子文件。
+        if save:
+            path = Path(root) / "stock" / "factor_pool" / f"{factor.name}.bin"
+            with factor_matrix(path, localdata.axis) as matrix:
+                matrix[left:right, :localdata.axis.tick_count] = result
+            return selected, None, path
+        return selected, result, None
 

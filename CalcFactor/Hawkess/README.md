@@ -39,3 +39,8 @@ batch size; threaded fitting is enabled with the exchange-wide array mode.
 exchange-wide loading peaked near 14 GB.
 When Numba is installed, `hawkes.py` JIT-compiles the two-type state recursion
 and likelihood gradient; without Numba it falls back to the NumPy/Python path.
+
+F01 可通过 `main(start=..., end=..., gpus=(0, 2, 4, 6))` 指定 CUDA 卡，
+或直接运行脚本并设置 `HAWKESS_GPUS=0,2,4,6`。日期按交易日数量均分，
+每卡依次处理自己的连续窗口。GPU 路径需要支持 CUDA 的 PyTorch 和 Numba。
+F1–F3 的二维模型使用 GPU 批量拟合，F4 的单变量模型沿用 CPU 拟合。
