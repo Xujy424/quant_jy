@@ -184,6 +184,8 @@ def make_config():
 
         # 模型结构与损失
         hidden=128, heads=4, layers=2, gat_layers=1, dropout=.5,
+        costtrace_chunk_size=512,  # 控制模型内部计算块，与读数 block_size 独立。
+        costtrace_cache_events=True,
         loss='ccc', loss_params={},
 
         # 优化器、学习率调度和早停

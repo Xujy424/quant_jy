@@ -1,0 +1,1 @@
+{"source": "localdata", "features": {"close": {"field": "close", "axes": ["date", "stock"]}, "volume": {"field": "volume", "axes": ["date", "stock"]}, "minute_price": {"field": "minute_price", "axes": ["date", "minute", "stock"]}}, "masks": {}, "active_field": "active", "label_field": "close", "lookback": 4}

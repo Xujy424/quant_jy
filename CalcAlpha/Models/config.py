@@ -54,6 +54,8 @@ class Config:
     layers: int = 3
     gat_layers: int = 1
     dropout: float = .5
+    costtrace_chunk_size: int = 512  # 每块股票×历史日期的目标数量；减小可降低峰值显存
+    costtrace_cache_events: bool = True  # 复用累积块内及固定权重推理时的事件编码
 
     # 优化目标：普通损失名称，或 model（模型自定义损失）
     loss: str | dict = 'ccc'

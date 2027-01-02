@@ -2,6 +2,7 @@
 import torch
 from torch import nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 from CalcAlpha.Models.data.costtrace import CostTraceConfig
 
 
@@ -136,7 +137,7 @@ class CostTraceFeatureStream:
         """Project each saved wide distribution onto today's price anchor."""
         chip = self.ring_chip[order].float().reshape(self.cfg.lookback,self.stocks,7,self.chip_bins)
         scalar = self.ring_scalar[order].float()
-        for j,slot in enumerate(order.unbind()):
+        for j,slot in enumerate(order):
             shift = (self.ring_close[slot].clamp_min(1e-8).log()-close.clamp_min(1e-8).log())[:,None]
             coordinates = self.history_grid[None]+shift
             inside = (coordinates >= -self.cfg.chip_limit)&(coordinates <= self.cfg.chip_limit)
@@ -160,7 +161,7 @@ class CostTraceFeatureStream:
         chip=torch.where(exists[:,:,None,None],chip,0.)
         return chip.flatten(2).permute(1,0,2).contiguous().half(), scalar.permute(1,0,2).contiguous().half()
 
-    def _events(self, price, volume, baseline, anchor):
+    def _events(self, price, volume, baseline, anchor, make_map=True):
         n, slots = price.shape
         e, radius, bins = self.cfg.max_events, self.cfg.event_radius, self.cfg.event_bins
         finite = torch.isfinite(price) & (price > 0)
@@ -219,15 +220,18 @@ class CostTraceFeatureStream:
         start_price = torch.gather(price,1,start_ix)
         relative = torch.nan_to_num(torch.log(path.clamp_min(1e-8)/start_price[:,:,None].clamp_min(1e-8)))
         bins_at = ((relative+self.cfg.chip_limit)*(bins-1)/(2*self.cfg.chip_limit)).round().long().clamp(0,bins-1)
-        grid = torch.arange(bins,device=self.device)[None,None,:,None]
-        lo = torch.minimum(bins_at[:,:,:-1],bins_at[:,:,1:])[:,:,None,:]
-        hi = torch.maximum(bins_at[:,:,:-1],bins_at[:,:,1:])[:,:,None,:]
-        traced = (grid >= lo) & (grid <= hi)
         intensity = torch.where(path_base>0,torch.log1p((path_vol/path_base.clamp_min(1e-8)).clamp_min(0))/torch.log(torch.tensor(6.,device=self.device)),0.).clamp(0,1)
         intensity = torch.nan_to_num(intensity)
-        maps = torch.zeros(n,e,2,bins,2*radius+1,device=self.device,dtype=torch.float16)
-        maps[:,:,0,:,1:] = (traced & valid_event[:,:,None,None]).to(torch.float16)
-        maps[:,:,1,:,1:] = (traced*intensity[:,:,None,1:] * valid_event[:,:,None,None]).to(torch.float16)
+        maps = None
+        # 训练只保存紧凑路径，在网络内为有效事件生成图像；此分支用于单独检查事件图。
+        if make_map:
+            grid = torch.arange(bins,device=self.device)[None,None,:,None]
+            lo = torch.minimum(bins_at[:,:,:-1],bins_at[:,:,1:])[:,:,None,:]
+            hi = torch.maximum(bins_at[:,:,:-1],bins_at[:,:,1:])[:,:,None,:]
+            traced = (grid >= lo) & (grid <= hi)
+            maps = torch.zeros(n,e,2,bins,2*radius+1,device=self.device,dtype=torch.float16)
+            maps[:,:,0,:,1:] = (traced & valid_event[:,:,None,None]).to(torch.float16)
+            maps[:,:,1,:,1:] = (traced*intensity[:,:,None,1:] * valid_event[:,:,None,None]).to(torch.float16)
         end_price = path[:,:,-1]
         price_min, price_max = path.amin(2), path.amax(2)
         low_price = torch.gather(price,1,low_ix)
@@ -281,10 +285,8 @@ class CostTraceFeatureStream:
                 baseline = self.volume_history[:self.volume_count].nanmedian(dim=0).values.T.contiguous()
             else:
                 baseline = torch.zeros_like(minute_price)
-            event_map,event_meta,event_valid,event_path = self._events(minute_price,minute_volume,baseline,close)
+            _,event_meta,event_valid,event_path = self._events(minute_price,minute_volume,baseline,close,make_map=False)
         else:
-            event_map = torch.zeros(n,self.cfg.max_events,2,self.cfg.event_bins,self.width,
-                                    device=self.device,dtype=torch.float16)
             event_meta = torch.zeros(n,self.cfg.max_events,10,device=self.device,dtype=torch.float16)
             event_valid = torch.zeros(n,self.cfg.max_events,device=self.device,dtype=torch.bool)
             event_path = torch.zeros(n,self.cfg.max_events,2,self.width,device=self.device,dtype=torch.float16)
@@ -396,7 +398,8 @@ class CostTraceFeatureStream:
         self.ring_valid[slot]=observed
         x = {}
         if make_output:
-            order=(torch.arange(self.cfg.lookback,device=self.device)+slot-self.cfg.lookback+1)%self.cfg.lookback
+            # 使用 Python 日期下标，避免循环中 CUDA 标量索引反复同步到 CPU。
+            order=[(slot-self.cfg.lookback+1+j)%self.cfg.lookback for j in range(self.cfg.lookback)]
             aligned_chip,aligned_scalar=self._aligned_history(order,safe_close)
             aligned_meta=self.ring_event_meta[order].clone()
             anchor_shift=(self.ring_close[order].clamp_min(1e-8).log()-safe_close.clamp_min(1e-8).log()[None])[:,:,None]
@@ -428,6 +431,10 @@ class CostTraceVLevel(nn.Module):
         super().__init__()
         self.feature_cfg = CostTraceConfig(lookback=40)
         self.feature_stream = None
+        self.chunk_size = cfg.costtrace_chunk_size
+        self.cache_events = cfg.costtrace_cache_events
+        self._event_cache = None
+        self._inference_cache = {}
         d = cfg.hidden
         self.bins = 96
         self.event_encoder = nn.Sequential(
@@ -460,15 +467,35 @@ class CostTraceVLevel(nn.Module):
         self.head = nn.Sequential(nn.Linear(d, d // 2), nn.GELU(),
                                   nn.Dropout(cfg.dropout), nn.Linear(d // 2, 1))
 
-    def encode_events(self, maps, meta, valid):
-        # (N,E,2,H,W) -> (N,E,11,32), then three temporal phases.
-        n, e = maps.shape[:2]
-        h = self.event_encoder(maps.flatten(0, 1))
+    def encode_event_paths(self, selected):
+        # 输入仅包含有效事件；支持紧凑路径和单独检查时使用的完整图像。
+        if selected.ndim == 3:
+            # 紧凑路径 [事件,2,41]，仅为选中的事件重建 [事件,2,64,41] 图像。
+            bins_at = selected[:,0].long()
+            grid = torch.arange(64,device=selected.device)[None,:,None]
+            low = torch.minimum(bins_at[:,:-1],bins_at[:,1:])[:,None]
+            high = torch.maximum(bins_at[:,:-1],bins_at[:,1:])[:,None]
+            traced = (grid >= low)&(grid <= high)
+            images = selected.new_zeros(selected.shape[0],2,64,41)
+            images[:,0,:,1:] = traced.to(images.dtype)
+            images[:,1,:,1:] = traced*selected[:,1,None,1:]
+        else:
+            images = selected
+        # 空 batch 仍经过算子，保持零梯度，使 AdamW 的参数更新语义不变。
+        h = self.event_encoder(images)
         h = F.adaptive_avg_pool2d(h, (8, 11)).mean(dim=2).transpose(1, 2)
-        h = self.event_project(h).reshape(n, e, 11, 32)
+        h = self.event_project(h)
         groups = ((0, 4), (4, 7), (7, 11))
-        phases = torch.stack([h[:, :, a:b].mean(dim=2) for a, b in groups], dim=2)
-        content = phases
+        return torch.stack([h[:,a:b].mean(dim=1) for a,b in groups],dim=1)
+
+    def encode_events(self, maps, meta, valid, content=None):
+        # 恢复四个事件位置，再加入时间与阶段编码；这部分随每日预测正常求导。
+        if content is None:
+            n,e = maps.shape[:2]
+            indices = valid.flatten().nonzero(as_tuple=True)[0]
+            selected = maps.flatten(0,1).index_select(0,indices)
+            encoded = self.encode_event_paths(selected)
+            content = encoded.new_zeros(n*e,3,32).index_copy(0,indices,encoded).reshape(n,e,3,32)
         phases = F.layer_norm(content + self.event_position(meta[...,3:4]).unsqueeze(2), (32,))
         phases = phases + self.phase_position
         event = phases.mean(dim=2)
@@ -481,12 +508,18 @@ class CostTraceVLevel(nn.Module):
         shallow = F.gelu(self.chip_shallow(chip.reshape(n*t, channels, bins)))
         shallow = shallow.reshape(n, t, 16, bins).transpose(-1, -2)
         current, previous = shallow[:, -1], shallow[:, -2]
+        written = self.write_events(current,previous,event_map,event_meta,event_valid)
+        return written, shallow
+
+    def write_events(self, current, previous, event_map, event_meta, event_valid, content=None):
+        n, bins = current.shape[:2]
         state = self.query_norm(torch.cat((previous, current, current-previous), dim=-1))
         q = F.gelu(self.query(state))
         gate = torch.sigmoid(self.gate(state))
 
-        event, phase, content, phase_valid = self.encode_events(event_map, event_meta, event_valid)
-        event_valid = event_valid & event_map.flatten(2).abs().sum(-1).gt(0)
+        if event_map.ndim == 5:
+            event_valid = event_valid & event_map.flatten(2).abs().sum(-1).gt(0)
+        event, phase, content, phase_valid = self.encode_events(event_map, event_meta, event_valid, content)
         phase_valid = event_valid.unsqueeze(-1).expand(-1, -1, 3)
         # (N,J,E,K): attention over valid phases within each event.
         phase_logits = torch.einsum("njd,nekd->njek", q, self.phase_key(phase)) / (32 ** .5)
@@ -500,7 +533,7 @@ class CostTraceVLevel(nn.Module):
         event_logits = (torch.einsum("njd,ned->nje", q, self.event_key(event)) / (32 ** .5)
                         + self.phase_score(phase_summary).squeeze(-1)/(32 ** .5))
         # Price distance to start, low and window end anchors from event metadata.
-        price_axis = torch.linspace(-.7, .7, bins, device=chip.device, dtype=chip.dtype)
+        price_axis = torch.linspace(-.7, .7, bins, device=current.device, dtype=current.dtype)
         start_pos, low_pos, end_pos = event_meta[..., :3].unbind(-1)
         distance = torch.stack((price_axis[None, :, None] - start_pos[:, None, :],
                                 price_axis[None, :, None] - low_pos[:, None, :],
@@ -519,16 +552,122 @@ class CostTraceVLevel(nn.Module):
         content = self.content(content) + quality[...,None,None]*self.quality_content(content)
         write = torch.einsum("nje,njek,nekd->njd", weights, phase_weight, content)
         write = gate * write
-        return current + write, shallow
+        return current + write
+
+    def encode_history(self, chip, paths, meta, valid, content=None):
+        # 每块保留完整股票历史，浅层卷积只计算一次，并复用为下一日的前日特征。
+        n,t = chip.shape[:2]
+        shallow = F.gelu(self.chip_shallow(chip.flatten(0,1)))
+        shallow = shallow.reshape(n,t,16,self.bins).transpose(-1,-2)
+        first = F.gelu(self.chip_shallow(torch.zeros_like(chip[:,0]))).transpose(-1,-2)
+        previous = torch.cat((first[:,None],shallow[:,:-1]),dim=1)
+        written = self.write_events(shallow.reshape(n*t,self.bins,16),
+                                    previous.reshape(n*t,self.bins,16),
+                                    paths.reshape(n*t,4,2,41),meta.reshape(n*t,4,10),
+                                    valid.reshape(n*t,4),
+                                    None if content is None else content.reshape(n*t,4,3,32))
+        daily = self.price_project(self.price_tail(written.transpose(1,2)).flatten(1))
+        return daily.reshape(n,t,64)
+
+    def begin_accumulation(self):
+        # 每次参数更新后丢弃旧编码，缓存不会跨越不同权重版本。
+        self._event_cache = {} if self.cache_events else None
+        self._inference_cache.clear()
+
+    def cached_event_content(self, features, dates, stock_ids=None, cache=None):
+        # 相邻预测日共享历史事件；每个日期只保存有效事件及其独立梯度叶子。
+        n,_,events = features['event_path'].shape[:3]
+        cache = self._event_cache if cache is None else cache
+        trainable = self.training and torch.is_grad_enabled()
+        # 无有效损失的日期可能不触发参数更新，只清理已过期且尚无梯度的记录。
+        for date in tuple(cache):
+            if date < dates[0] and cache[date]['value'].grad is None:
+                del cache[date]
+        result = []
+        chunk = max(1,self.chunk_size*events)
+        for offset,date in enumerate(dates):
+            if date not in cache:
+                valid = features['event_valid'][:,offset]
+                indices = valid.flatten().nonzero(as_tuple=True)[0]
+                packed = features['event_path'][:,offset].reshape(n*events,2,41).index_select(0,indices)
+                amp = torch.is_autocast_enabled(packed.device.type)
+                dtype = packed.dtype if amp else self.event_project.weight.dtype
+                with torch.no_grad():
+                    parts = [self.encode_event_paths(packed[start:start+chunk].to(dtype))
+                             for start in range(0,max(len(packed),1),chunk)]
+                    encoded = torch.cat(parts)
+                value = encoded.float().detach().requires_grad_(True) if trainable else encoded.detach()
+                lookup = torch.zeros(n*events,dtype=torch.long,device=packed.device)
+                lookup[indices] = torch.arange(1,len(indices)+1,device=packed.device)
+                cache[date] = dict(value=value,lookup=lookup.reshape(n,events))
+                if trainable:
+                    cache[date].update(paths=packed,amp=amp,
+                                       amp_dtype=torch.get_autocast_dtype(packed.device.type),dtype=dtype)
+            record = cache[date]
+            lookup = record['lookup']
+            if stock_ids is not None:
+                lookup = lookup.index_select(0,stock_ids)
+            table = torch.cat((record['value'].new_zeros(1,3,32),record['value']))
+            result.append(table[lookup])
+        return torch.stack(result,dim=1)
+
+    def backward_accumulation(self):
+        # 每日反向先累积到编码叶子；更新参数前按链式法则回传 CNN 的全部梯度。
+        records = self._event_cache
+        self._event_cache = None
+        if not records:
+            return
+        parameters = tuple(self.event_encoder.parameters())+tuple(self.event_project.parameters())
+        direct_grads = [parameter.grad for parameter in parameters]
+        gradients = [None]*len(parameters)
+        chunk = max(1,self.chunk_size*4)
+        for record in records.values():
+            gradient = record['value'].grad
+            if gradient is None:
+                continue
+            paths = record['paths']
+            for start in range(0,max(len(paths),1),chunk):
+                for parameter in parameters:
+                    parameter.grad = None
+                with torch.enable_grad(), torch.autocast(device_type=paths.device.type,
+                                                         enabled=record['amp'],dtype=record['amp_dtype']):
+                    content = self.encode_event_paths(paths[start:start+chunk].to(record['dtype']))
+                incoming = gradient[start:start+chunk]
+                # 仅在半精度梯度过大时缩放，避免固定除以 accum 造成小梯度下溢。
+                factor = (incoming.abs().amax()/1024).clamp_min(1) if record['amp'] and incoming.numel() else 1
+                content.float().backward(incoming/factor)
+                for i,parameter in enumerate(parameters):
+                    if parameter.grad is not None:
+                        value = parameter.grad*factor
+                        gradients[i] = value if gradients[i] is None else gradients[i]+value
+        for parameter,gradient,direct in zip(parameters,gradients,direct_grads):
+            parameter.grad = gradient
+            if direct is not None:
+                parameter.grad = direct if parameter.grad is None else parameter.grad+direct
 
     def reset_stream(self, stocks, device):
         self.feature_stream = CostTraceFeatureStream(stocks, self.feature_cfg, device)
+        self._inference_cache.clear()
+        if self._event_cache is not None:
+            self._event_cache.clear()
 
     def snapshot_stream(self):
         return self.feature_stream.snapshot()
 
     def restore_stream(self, state):
         self.feature_stream.restore(state)
+        self._inference_cache.clear()
+
+    def load_state_dict(self, *args, **kwargs):
+        # 加载权重后，旧权重对应的训练和推理缓存都失效。
+        self._event_cache = None
+        self._inference_cache.clear()
+        return super().load_state_dict(*args, **kwargs)
+
+    def train(self, mode=True):
+        if mode != self.training:
+            self._inference_cache.clear()
+        return super().train(mode)
 
     @torch.no_grad()
     def update_stream(self, raw, make_events=True):
@@ -544,12 +683,21 @@ class CostTraceVLevel(nn.Module):
                 features = self.update_stream(x, make_events=x.get('_make_events', True))
             if x.get('_warmup', False):
                 return x['close'].new_empty(0)
+            content = None
+            if self.training and torch.is_grad_enabled() and self._event_cache is not None:
+                dates = range(self.feature_stream.days-self.feature_cfg.lookback,self.feature_stream.days)
+                content = self.cached_event_content(features,dates,x.get('_stock_index'))
+            elif self.cache_events and not self.training and not torch.is_grad_enabled():
+                dates = range(self.feature_stream.days-self.feature_cfg.lookback,self.feature_stream.days)
+                content = self.cached_event_content(features,dates,x.get('_stock_index'),self._inference_cache)
             if '_stock_index' in x:
                 ids = x['_stock_index']
                 features = {name: value.index_select(0, ids) for name,value in features.items()}
+            if content is not None:
+                features['event_content'] = content
             x = features
-        autocast = torch.is_autocast_enabled()
-        dtype = x["chip"].dtype if autocast else torch.float32
+        device_type = x['chip'].device.type
+        dtype = torch.get_autocast_dtype(device_type) if torch.is_autocast_enabled(device_type) else torch.float32
         chip = x["chip"].to(dtype=dtype)
         if chip.ndim == 2:
             chip = chip.unsqueeze(1)
@@ -561,34 +709,24 @@ class CostTraceVLevel(nn.Module):
             return chip.new_empty(0)
         exists = x['history_valid'].reshape(n,t,1).to(chip.dtype)
         chip = chip * exists[...,None]
-        paths = x['event_path'].reshape(n*t,4,2,41)
-        metadata = x['event_meta'].reshape(n*t,4,10).to(dtype)
-        valid = x['event_valid'].reshape(n*t,4)
-        current = chip.reshape(n*t,7,96)
-        previous = torch.cat((torch.zeros_like(chip[:,:1]),chip[:,:-1]),dim=1).reshape(n*t,7,96)
-
-        def encode_day(before, today, packed, meta, event_valid):
-            # Rasterize inside the checkpoint: retain compact paths for backward,
-            # rather than storing 40 days of 2x64x41 event images.
-            bins_at = packed[:,:,0].long()
-            grid = torch.arange(64,device=packed.device)[None,None,:,None]
-            lo = torch.minimum(bins_at[:,:,:-1],bins_at[:,:,1:])[:,:,None]
-            hi = torch.maximum(bins_at[:,:,:-1],bins_at[:,:,1:])[:,:,None]
-            traced = (grid >= lo)&(grid <= hi)&event_valid[:,:,None,None]
-            maps = today.new_zeros(today.shape[0],4,2,64,41)
-            maps[:,:,0,:,1:] = traced.to(today.dtype)
-            maps[:,:,1,:,1:] = traced*packed[:,:,1,None,1:]
-            written,_ = self.writeback(torch.stack((before,today),dim=1),maps,meta,event_valid)
-            return self.price_project(self.price_tail(written.transpose(1,2)).flatten(1))
-
-        from torch.utils.checkpoint import checkpoint
+        paths = x['event_path'].to(dtype=dtype).reshape(n,t,4,2,41)
+        metadata = x['event_meta'].reshape(n,t,4,10).to(dtype)
+        valid = x['event_valid'].reshape(n,t,4)
+        content = x.get('event_content')
+        if content is not None:
+            content = content.to(dtype=dtype)
+        stocks_per_chunk = max(1,self.chunk_size//t)
         encoded=[]
-        for start in range(0,n*t,128):
-            args=(previous[start:start+128],current[start:start+128],
-                  paths[start:start+128],metadata[start:start+128],valid[start:start+128])
-            encoded.append(checkpoint(encode_day,*args,use_reentrant=False)
-                           if self.training and torch.is_grad_enabled() else encode_day(*args))
-        price_daily = torch.cat(encoded).reshape(n,t,64)
+        # 分块和 checkpoint 继续限制显存，只保存紧凑路径，不缓存可训练编码结果。
+        for start in range(0,n,stocks_per_chunk):
+            block = slice(start,start+stocks_per_chunk)
+            args = (chip[block],paths[block],metadata[block],valid[block])
+            if content is not None:
+                args += (content[block],)
+            # 编码器没有随机算子，无需为每一块保存/恢复随机状态。
+            encoded.append(checkpoint(self.encode_history,*args,use_reentrant=False,preserve_rng_state=False)
+                           if self.training and torch.is_grad_enabled() else self.encode_history(*args))
+        price_daily = torch.cat(encoded)
         scalar = self.scalar_encoder(x['scalar'].to(dtype=dtype).reshape(n,t,28)*exists)
         mask = x['chip_valid'].reshape(n,t,1).to(chip.dtype)
         hist = self.daily_fuse(torch.cat((price_daily,scalar,exists,mask),dim=-1))

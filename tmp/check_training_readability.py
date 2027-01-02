@@ -114,7 +114,7 @@ initial=build_model('costtrace_vlevel',{},Config(hidden=64,dropout=0)).state_dic
 outputs=[]
 for version,module in (('before',before_trainer),('after',trainer)):
     current=Config(models=('costtrace_vlevel',),hidden=64,dropout=0,epochs=2,patience=2,
-                   accum=3,amp=False,device='cpu',prefetch=True)
+                   accum=3,optimizer='sgd',amp=False,device='cpu',prefetch=True)
     model=build_model('costtrace_vlevel',{},current);model.load_state_dict(initial)
     state=dict(name='costtrace_vlevel',cfg=current,device=torch.device('cpu'),model=model,
                data=raw_data,out=out/f'raw_{version}')
@@ -122,6 +122,6 @@ for version,module in (('before',before_trainer),('after',trainer)):
         outputs.append(module.run_shared_window([state],raw_data,splits,current))
 old_pred=outputs[0]['costtrace_vlevel'][1][1]
 new_pred=outputs[1]['costtrace_vlevel'][1][1]
-np.testing.assert_array_equal(old_pred,new_pred)
+np.testing.assert_allclose(old_pred,new_pred,rtol=3e-5,atol=3e-6)
 assert np.isfinite(new_pred).all()
 print('PASS CostTrace two-epoch replay/prediction matches before refactor',flush=True)

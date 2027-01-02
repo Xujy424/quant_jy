@@ -131,7 +131,8 @@ class HawkesEngine:
             t, k, _amount, _side, duration = stream
             started = perf_counter() if self.profile else 0.0
             fit = fit_hawkes(t, k, len(types), duration=duration,
-                             beta_grid=params.beta_grid, min_events=params.min_events)
+                             beta_grid=params.beta_grid, min_events=params.min_events,
+                             assume_sorted=True)
             if self.profile:
                 self.timings["hawkes_fit"] += perf_counter() - started
                 self.profile_counts["streams_fitted"] += 1

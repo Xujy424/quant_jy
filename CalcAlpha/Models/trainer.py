@@ -106,8 +106,15 @@ def train_epoch(model, loader, optimizer, scaler, cfg, device, progress_label=No
     model.train()
     optimizer.zero_grad(set_to_none=True)
     losses, pending = [], 0
+    begin = getattr(model, 'begin_accumulation', None)
+    backward = getattr(model, 'backward_accumulation', None)
+    if begin is not None:
+        begin()
 
     def update(count):
+        # 具有共享中间编码的模型，在 unscale 和裁剪之前补齐编码器梯度。
+        if backward is not None:
+            backward()
         scaler.unscale_(optimizer)
         # 最后不足 accum 天时，将梯度恢复为实际有效天数的平均值。
         if count != cfg.accum:
@@ -118,6 +125,8 @@ def train_epoch(model, loader, optimizer, scaler, cfg, device, progress_label=No
         scaler.step(optimizer)
         scaler.update()
         optimizer.zero_grad(set_to_none=True)
+        if begin is not None:
+            begin()
 
     label = progress_label or f'{cfg.models} {device} train'
     for batch in phase_batches(loader, label):

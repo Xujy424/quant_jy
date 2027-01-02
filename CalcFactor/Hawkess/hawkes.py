@@ -28,7 +28,7 @@ class HawkesFit:
 
 
 if njit is not None:
-    @njit
+    @njit(nogil=True)
     def _states_numba(times, kinds, dimension, beta):
         states = np.zeros((len(times), dimension), dtype=np.float64)
         state = np.zeros(dimension, dtype=np.float64)
@@ -43,7 +43,7 @@ if njit is not None:
             previous = ti
         return states
 
-    @njit
+    @njit(nogil=True)
     def _objective_gradient_2d(x, states, kinds, beta, end, source_integral, stability):
         mu0, mu1 = np.exp(x[0]), np.exp(x[1])
         a00, a01, a10, a11 = x[2], x[3], x[4], x[5]
@@ -94,7 +94,7 @@ def _spectral_radius(matrix):
 
 
 def fit_hawkes(times, kinds, dimension, *, duration=None, beta_grid=(.02, .05, .1, .2),
-               stability=0.98, min_events=8, maxiter=250):
+               stability=0.98, min_events=8, maxiter=250, assume_sorted=False):
     """Fit a nonnegative multivariate Hawkes model with one shared decay.
 
     Time is in seconds. The best beta in ``beta_grid`` is selected by likelihood.
@@ -108,9 +108,10 @@ def fit_hawkes(times, kinds, dimension, *, duration=None, beta_grid=(.02, .05, .
         raise ValueError("times/kinds must be 1-D arrays with matching shape")
     if len(t) < max(min_events, d * 2) or not np.all(np.isfinite(t)):
         return None
-    order = np.argsort(t, kind="stable")
-    t, k = t[order], k[order]
-    if np.any((k < 0) | (k >= d)) or np.any(np.diff(t) < 0):
+    if not assume_sorted:
+        order = np.argsort(t, kind="stable")
+        t, k = t[order], k[order]
+    if np.any((k < 0) | (k >= d)) or (not assume_sorted and np.any(np.diff(t) < 0)):
         raise ValueError("invalid event type or event time")
     end = float(t[-1] if duration is None else duration)
     if not np.isfinite(end) or end <= 0 or t[0] < 0 or t[-1] > end:

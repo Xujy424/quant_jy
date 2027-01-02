@@ -1,21 +1,25 @@
-"""统一日期块读取：密集特征、掩码和分组节点一次传输，设备内逐日切片。"""
+"""按日期准备 CPU 数据块，传入设备后生成每日 batch。"""
+import queue
+import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+
 import numpy as np
 import torch
 
 
 def prefetch(items, read, enabled):
-    """CPU 提前准备下一块，保留原单线程预取。"""
+    # 单模型读取时，使用一个 CPU 线程提前准备下一块。
     if not enabled:
         yield from map(read, items)
         return
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = None
         for item in items:
-            nxt = executor.submit(read, item)
+            following = executor.submit(read, item)
             if future is not None:
                 yield future.result()
-            future = nxt
+            future = following
         if future is not None:
             yield future.result()
 
@@ -23,119 +27,126 @@ def prefetch(items, read, enabled):
 class PanelLoader:
     def __init__(self, dataset, indices, cfg, device, shuffle=False, host_blocks=None):
         self.data, self.indices, self.cfg = dataset, np.asarray(indices), cfg
-        self.device, self.shuffle = torch.device(device), shuffle
+        self.device = torch.device(device)
         self.cuda = self.device.type == 'cuda'
         self.cache = self.cuda and cfg.gpu_cache
+        self.shuffle = shuffle
         self.rng = np.random.default_rng(cfg.seed)
         self.host_blocks = host_blocks
 
     def __len__(self):
+        # 长度只统计目标日期，历史预热单独计数。
         return len(self.indices)
 
     def blocks(self):
-        """保留原日期随机顺序；关闭缓存时使用单日块。"""
+        # 1. 确定日期顺序：递推模型逐日重放历史，普通面板支持训练日期随机化。
         if getattr(self.data, 'sequential', False):
-            return [np.array([day]) for day in range(int(self.indices[-1])+1)]
+            return (np.array([day]) for day in range(int(self.indices[-1])+1))
         size = self.cfg.block_size
-        blocks = [self.indices[i:i+size] for i in range(0, len(self), size)]
+        blocks = [self.indices[start:start+size] for start in range(0, len(self), size)]
         if self.shuffle:
             blocks = [self.rng.permutation(blocks[i]) for i in self.rng.permutation(len(blocks))]
-        return blocks if self.cache else (b[i:i+1] for b in blocks for i in range(len(b)))
+        # 关闭 GPU 多日缓存时，将日期块拆成单日传输。
+        return blocks if self.cache else (days[i:i+1] for days in blocks for i in range(len(days)))
 
-    def stage(self, a):
-        """将 mmap 切片复制至连续 CPU Tensor；CUDA 模式使用锁页内存。"""
-        host = torch.empty(a.shape, dtype=torch.from_numpy(np.empty((), dtype=a.dtype)).dtype,
-                           pin_memory=self.cuda)
-        np.copyto(host.numpy(), a)
+    def stage(self, array):
+        # 2. 当日视图或 mmap 切片只复制一次；CUDA 读取使用锁页内存。
+        dtype = torch.from_numpy(np.empty(0, dtype=array.dtype)).dtype
+        host = torch.empty(array.shape, dtype=dtype, pin_memory=self.cuda)
+        np.copyto(host.numpy(), array)
         return host
 
     def _block(self, days):
-        # 1. 特征与 Mask 统一读取连续日期块
-        d = self.data
-        if getattr(d, 'sequential', False):
+        # 3. CPU 准备原始字段，或包含历史窗口的 prepared 数据块。
+        data = self.data
+        if getattr(data, 'sequential', False):
             day = int(days[0])
-            return day, {k: self.stage(v) for k,v in d.read_raw(day).items()}
+            raw = {name: self.stage(value) for name, value in data.read_raw(day).items()}
+            return dict(day=day, raw=raw)
+
         first, last = int(days.min()), int(days.max())
-        dense = {name: (first-window+1, self.stage(a[first-window+1:last+1]))
-                 for name, (a, scope, window) in d.dense.items()}
-
-        # 2. 只读取本块分组节点，边界仍使用原始 CPU 指针
+        dense = {name: (first-window+1, self.stage(array[first-window+1:last+1]))
+                 for name, (array, scope, window) in data.dense.items()}
         groups = {}
-        for name, (nodes, gp, dp) in d.groups.items():
-            start, end = int(gp[dp[first]]), int(gp[dp[last+1]])
+        # group_ptr 定位组内节点，day_ptr 定位当天有哪些组。
+        for name, (nodes, group_ptr, day_ptr) in data.groups.items():
+            start, end = int(group_ptr[day_ptr[first]]), int(group_ptr[day_ptr[last+1]])
             groups[name] = (start, self.stage(nodes[start:end]))
-
-        # 3. 打包当日股票索引；标签保持 CPU，兼容现有 loss/predict
-        ids = [np.flatnonzero(d.active[t]) for t in days]
-        ptr = np.r_[0, np.cumsum([len(i) for i in ids])]
-        stock_index = self.stage(np.concatenate(ids))
-        return days, dense, groups, ids, ptr, stock_index
+        ids = [np.flatnonzero(data.active[day]) for day in days]
+        ptr = np.r_[0, np.cumsum([len(rows) for rows in ids])]
+        return dict(days=days, dense=dense, groups=groups, ids=ids, ptr=ptr,
+                    stock_index=self.stage(np.concatenate(ids)))
 
     def __iter__(self):
-        d = self.data
+        # 4. 共用同一个 batch 协议：x 在设备上，y 和股票编号在 CPU 上。
         blocks = self.host_blocks if self.host_blocks is not None else prefetch(
             self.blocks(), self._block, self.cfg.prefetch)
-        if getattr(d, 'sequential', False):
-            targets = set(map(int, self.indices))
-            for day, host in blocks:
-                x = {k: v.to(self.device, non_blocking=True) for k,v in host.items()}
-                x['_reset_stream'] = day == 0
-                x['_warmup'] = day not in targets
-                x['_make_events'] = day >= max(0, int(self.indices[0])-d.lookback)
-                ids = np.flatnonzero(d.active[day,:len(d.ticks)] == 1)
-                x['_stock_index'] = torch.from_numpy(ids).to(self.device)
-                yield dict(x=x, y=torch.from_numpy(d.raw_label(day)[ids]) if day in targets else torch.empty(0),
-                           ids=torch.from_numpy(d.stock_ids[ids]), date_idx=day)
-            return
-        for days, host, group_host, ids, ptr, stock_index in blocks:
-            # 4. 每块一次传输；多日个股数据在设备端转换为 [N,T,...]
-            dense = {}
-            for name in d.dense:
-                start, a = host[name]
-                _, scope, window = d.dense[name]
-                a = a.to(self.device, non_blocking=True)
-                if scope == 'stock' and window > 1:
-                    a = a.transpose(0, 1).contiguous()
-                dense[name] = (start, a)
-            groups = {name: (start, a.to(self.device, non_blocking=True))
-                      for name in d.groups for start, a in (group_host[name],)}
-            stock_index = stock_index.to(self.device, non_blocking=True)
-            a = None
+        if getattr(self.data, 'sequential', False):
+            yield from self._raw_batches(blocks)
+        else:
+            yield from self._panel_batches(blocks)
 
-            # 5. 每日只做设备内切片、索引；不重复传输 Mask 或行业节点
-            for j, t in enumerate(days):
-                t = int(t)
-                ix = stock_index[ptr[j]:ptr[j+1]]
+    def _raw_batches(self, blocks):
+        # 5a. localdata：保留全股票原始状态，只将可交易股票索引交给模型筛选。
+        data = self.data
+        targets = set(map(int, self.indices))
+        event_start = max(0, int(self.indices[0])-data.lookback)
+        for block in blocks:
+            day = block['day']
+            x = {name: value.to(self.device, non_blocking=True) for name, value in block['raw'].items()}
+            ids = np.flatnonzero(data.active[day,:len(data.ticks)] == 1)
+            x.update(_reset_stream=day == 0, _warmup=day not in targets, _make_events=day >= event_start,
+                     _stock_index=torch.from_numpy(ids).to(self.device))
+            # 日频 [N]、分钟频 [241,N] 分别传递，分钟轴由 FeatureStream 处理。
+            label = torch.from_numpy(data.raw_label(day)[ids]) if day in targets else torch.empty(0)
+            yield dict(x=x, y=label, ids=torch.from_numpy(data.stock_ids[ids]), date_idx=day)
+            del x, block
+
+    def _panel_batches(self, blocks):
+        # 5b. prepared：每块传输一次，窗口切片和股票筛选都在设备内完成。
+        data = self.data
+        for block in blocks:
+            dense = {}
+            for name, (_, scope, window) in data.dense.items():
+                start, array = block['dense'][name]
+                array = array.to(self.device, non_blocking=True)
+                if scope == 'stock' and window > 1:
+                    array = array.transpose(0, 1).contiguous()
+                dense[name] = (start, array)
+            groups = {}
+            for name in data.groups:
+                start, nodes = block['groups'][name]
+                groups[name] = (start, nodes.to(self.device, non_blocking=True))
+            stock_index = block['stock_index'].to(self.device, non_blocking=True)
+            for j, day in enumerate(block['days']):
+                day = int(day)
+                rows = stock_index[block['ptr'][j]:block['ptr'][j+1]]
                 x = {}
-                for name, (start, a) in dense.items():
-                    _, scope, window = d.dense[name]
-                    end = t-start+1
+                for name, (start, array) in dense.items():
+                    _, scope, window = data.dense[name]
+                    end = day-start+1
                     if scope == 'stock':
-                        x[name] = (a[:, end-window:end].index_select(0, ix).contiguous()
-                                   if window > 1 else a[end-1].index_select(0, ix))
+                        value = array[:, end-window:end] if window > 1 else array[end-1]
+                        x[name] = value.index_select(0, rows).contiguous()
                     else:
-                        x[name] = a[end-window:end] if window > 1 else a[end-1]
+                        x[name] = array[end-window:end] if window > 1 else array[end-1]
                 for name, (base, nodes) in groups.items():
-                    _, gp, dp = d.groups[name]
-                    x[name] = tuple(nodes[gp[i]-base:gp[i+1]-base]
-                                    for i in range(dp[t], dp[t+1]))
-                yield dict(x=x, y=torch.from_numpy(d.label[t, ids[j]]),
-                           ids=torch.from_numpy(d.stock_ids[ids[j]]), date_idx=t)
-                del x, ix
-            # 释放设备块；下一块仍由 CPU 线程预取
-            del dense, groups, stock_index, host, group_host
-            a = nodes = None
+                    _, group_ptr, day_ptr = data.groups[name]
+                    x[name] = tuple(nodes[group_ptr[i]-base:group_ptr[i+1]-base]
+                                    for i in range(day_ptr[day],day_ptr[day+1]))
+                ids = block['ids'][j]
+                yield dict(x=x, y=torch.from_numpy(data.label[day, ids]),
+                           ids=torch.from_numpy(data.stock_ids[ids]), date_idx=day)
+                del x, rows
+            # 进入下一块前释放当前块引用，避免临时变量保留上一块设备数据。
+            del dense, groups, stock_index, block
+            array = nodes = value = None
 
 
 class SharedBlocks:
-    """One CPU reader, bounded queues holding references to the same host blocks.
-
-    At most one queued block per consumer (zero ahead when prefetch is off).
-    Worker failures cancel the producer so a slow/failed consumer cannot deadlock it.
-    """
+    # 多模型只读取一份 CPU 数据；每个消费者队列容量为 1。
+    # 关闭预取时，生产者等待所有消费者释放当前块后再读取下一块。
     def __init__(self, reader, count):
-        import queue
-        import threading
         self.reader = reader
         self.queues = [queue.Queue(maxsize=1) for _ in range(count)]
         self.cancel = threading.Event()
@@ -146,19 +157,19 @@ class SharedBlocks:
         self.thread = threading.Thread(target=self.produce, daemon=True)
 
     def put(self, target, value):
-        import queue
+        # 有界等待保证任务失败后能够响应取消，不会一直卡在满队列上。
         while not self.cancel.is_set():
             try:
                 target.put(value, timeout=.1)
                 return
             except queue.Full:
-                pass
+                continue
 
     def produce(self):
-        import contextlib
-        device = torch.cuda.device(self.reader.device) if self.reader.cuda else contextlib.nullcontext()
+        # 1. 读取一块，将同一份 CPU 张量引用分发给各模型。
+        scope = torch.cuda.device(self.reader.device) if self.reader.cuda else nullcontext()
         try:
-            with device:
+            with scope:
                 for days in self.reader.blocks():
                     if self.cancel.is_set():
                         break
@@ -173,28 +184,25 @@ class SharedBlocks:
                         for ack in self.acks:
                             while not self.cancel.is_set() and not ack.wait(.1):
                                 pass
-        except BaseException as exc:
-            if self.error is None:
-                self.error = exc
+        except BaseException as error:
+            self.error = self.error or error
         finally:
             for target in self.queues:
                 self.put(target, self.end)
 
     def consume(self, index):
-        import queue
+        # 2. 消费者逐块取数；处理完当前块后通知生产者。
         while not self.cancel.is_set():
             try:
-                value = self.queues[index].get(timeout=.1)
+                block = self.queues[index].get(timeout=.1)
             except queue.Empty:
                 continue
-            if value is self.end:
-                if self.error is not None:
-                    raise self.error
-                return
+            if block is self.end:
+                break
             try:
-                yield value
+                yield block
             finally:
-                del value
+                del block
                 self.acks[index].set()
         if self.error is not None:
             raise self.error
@@ -204,10 +212,9 @@ class SharedBlocks:
         return self
 
     def __exit__(self, *args):
+        # 3. 无论正常结束还是异常退出，都停止生产并释放队列中的数据引用。
         self.cancel.set()
         self.thread.join()
-        # Drop queued references even when a worker failed.
-        import queue
         for target in self.queues:
             while True:
                 try:

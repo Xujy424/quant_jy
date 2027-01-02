@@ -177,7 +177,7 @@ run(
 )
 ```
 
-GPU 编号是**当前进程可见编号**，从 0 开始；设置 `CUDA_VISIBLE_DEVICES` 后会重新映射。当前文件内显式配置了 `cuda:1`～`cuda:7`，运行前需确认设备可见性。不同并行模型不能重复占用同一张 GPU。单卡调试时仅保留一项，设为 `cuda:0` 或 `auto`。
+GPU 编号是**当前进程可见编号**，从 0 开始；设置 `CUDA_VISIBLE_DEVICES` 后会重新映射。当前入口运行 `cuda:0` 上的 CostTrace，普通多模型实验可使用上面的 `tasks` 写法。不同并行模型应分配不同 GPU。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -193,6 +193,8 @@ GPU 编号是**当前进程可见编号**，从 0 开始；设置 `CUDA_VISIBLE_
 | `scheduler` | `None` 或 `plateau` |
 | `cpu_threads` | 共享进程的 CPU 算子线程数 |
 | `block_size`、`gpu_cache`、`prefetch` | CPU 日期块大小、GPU 多日缓存及 CPU 异步预取 |
+| `costtrace_chunk_size` | CostTrace 网络每块股票×历史日期的目标数量，默认 512 |
+| `costtrace_cache_events` | 在梯度累积块和固定权重推理中复用历史事件编码，默认开启 |
 | `save` | 是否额外将样本外预测写入 `factor_pool`；本地预测始终保存 |
 
 滚动切分示例：
@@ -216,6 +218,21 @@ split=RollingSplit(
 
 `block_size` 控制一次准备多少个训练日期。`prefetch` 控制 CPU 是否异步准备下一块；`gpu_cache` 控制 GPU loader 是否按多日块传输并在设备内切片，关闭时以单日块传输。三者控制不同环节。共享 host block 在队列和 worker 持有的引用都释放后才回收；队列有界，避免速度差扩大时无限积累内存。
 
+### localdata 与 CostTrace
+
+`python -m CalcAlpha.Models.data.costtrace` 只生成字段 metadata。`PanelDataset` 打开 localdata 的只读 memmap，`PanelLoader` 按日复制到连续 CPU 内存再搬到设备，`CostTraceVLevel` 内部调用 `FeatureStream` 计算特征。
+
+| 字段 | 原始形状 | 单日 batch | FeatureStream 内部 |
+| --- | --- | --- | --- |
+| 日频 | `[D,N]` | `[N]` | `[N]` |
+| 分钟频 | `[D,241,N]` | `[241,N]` | `[N,241]` |
+
+原始视图按有效股票轴截取，CPU 只做一次 staging 复制。递推状态保留全部股票，神经网络输入、标签标准化和预测输出使用当天 `tradable_t == 1` 的股票。预热日期只更新状态，不计算损失；日志分别统计预热和目标日期。
+
+训练时，同一次参数更新前的权重固定，历史事件编码可以复用。每日反向先累计到编码叶子，更新前重算编码器并回传累计梯度，再统一 unscale、裁剪和更新参数。缓存随参数更新清空；连续累积 16 天通常覆盖 55 个事件日期。缓存会额外占用设备内存，可以关闭 `costtrace_cache_events` 恢复逐日编码。
+
+验证和预测时，编码缓存只保留当前 40 日，不保留梯度；加载权重、切换训练模式或重放数据时清空缓存。分块和 checkpoint 继续限制中间激活占用，`costtrace_chunk_size` 与读数参数 `block_size` 分别控制两个环节。
+
 ## 模型
 
 | 名称 | 输入及市场状态使用方式 |
@@ -230,13 +247,13 @@ split=RollingSplit(
 | `cross_transformer` | 量价及基本面历史序列和各域掩码 |
 | `mlp` | 当日量价和基本面特征 |
 
-具体输入以 `models/__init__.py` 的 `input_spec()` 为准。普通损失支持 `ccc`、`ic`、`pairwise`、`mse`、`mae`、`rmse`、`huber`，另可使用模型自定义损失。配置中的 `lgb_params` 不表示当前共享训练入口支持 LightGBM；入口有独立的支持模型列表。
+具体输入以 `models/__init__.py` 的 `input_spec()` 为准，模型构建由 `build_model()` 统一负责。普通损失支持 `ccc`、`ic`、`pairwise`、`mse`、`mae`、`rmse`、`huber`，另可使用模型自定义损失。`lgb_params` 为预留配置，当前共享训练流程使用 PyTorch 模型。
 
 ## 训练输出
 
 模型输出包括配置 `config.json`、拼接样本外预测 `alpha.npy`、对应的 `alpha_dates.npy` / `alpha_ticks.npy`，以及训练摘要 `metrics.csv`。窗口训练还会保存最佳权重及相关记录，具体路径由主入口组织。
 
-`metrics.csv` 是训练摘要，不是策略回测绩效。IC 和收益分析单独运行 `expanse` 脚本。并行训练日志包含模型、设备和 epoch；每 250 个交易日及阶段结束输出进度。
+`metrics.csv` 是训练摘要，不是策略回测绩效。IC 和收益分析单独运行 `expanse` 脚本。日志分别显示历史预热和目标日期，在首日、每 250 日、阶段结束或距上次打印超过 30 秒时更新。
 
 ## 研究图表
 

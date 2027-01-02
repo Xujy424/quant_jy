@@ -1,0 +1,32 @@
+{
+  "device": "cpu",
+  "threads": 2,
+  "hidden": 128,
+  "lookback": 40,
+  "accumulation": 16,
+  "data": "Synthetic overlapping windows with 80% valid events; full accumulation backward, excluding IO/features",
+  "cases": [
+    {
+      "stocks": 8,
+      "before_block_seconds": 18.37484444997972,
+      "after_block_seconds": 2.8730849999992643,
+      "before_day_seconds": 1.1484277781237324,
+      "after_day_seconds": 0.17956781249995402,
+      "speedup": 6.3955102094036285,
+      "before_images": 32772,
+      "after_images": 2848,
+      "cache_mib": 1.27911376953125
+    },
+    {
+      "stocks": 32,
+      "before_block_seconds": 75.09829465000075,
+      "after_block_seconds": 11.817184849991463,
+      "before_day_seconds": 4.693643415625047,
+      "after_day_seconds": 0.7385740531244664,
+      "speedup": 6.355007186847467,
+      "before_images": 130090,
+      "after_images": 11212,
+      "cache_mib": 5.036460876464844
+    }
+  ]
+}

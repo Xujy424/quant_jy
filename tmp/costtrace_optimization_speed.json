@@ -1,0 +1,55 @@
+{
+  "device": "cpu",
+  "threads": 2,
+  "hidden": 128,
+  "lookback": 40,
+  "checkpoint": true,
+  "data": "Controlled synthetic event occupancy; NN forward+backward only, excluding IO/features",
+  "cases": [
+    {
+      "stocks": 8,
+      "valid_fraction": 0.0,
+      "before_seconds": 1.3258881000219844,
+      "after_seconds": 0.1279660000000149,
+      "speedup": 10.361252989245816,
+      "max_gradient_error": 5.960464477539062e-07,
+      "max_adamw_parameter_error": 1.862645149230957e-08
+    },
+    {
+      "stocks": 8,
+      "valid_fraction": 0.2796874940395355,
+      "before_seconds": 1.281002699979581,
+      "after_seconds": 0.41821620002156124,
+      "speedup": 3.0630154927368634,
+      "max_gradient_error": 1.0132789611816406e-06,
+      "max_adamw_parameter_error": 5.494803190231323e-06
+    },
+    {
+      "stocks": 8,
+      "valid_fraction": 1.0,
+      "before_seconds": 1.343988000007812,
+      "after_seconds": 1.3094386999728158,
+      "speedup": 1.0263848166666476,
+      "max_gradient_error": 2.7418136596679688e-06,
+      "max_adamw_parameter_error": 1.77137553691864e-05
+    },
+    {
+      "stocks": 32,
+      "valid_fraction": 0.2525390684604645,
+      "before_seconds": 5.253069500031415,
+      "after_seconds": 1.684253599960357,
+      "speedup": 3.1189302490759463,
+      "max_gradient_error": 1.9073486328125e-06,
+      "max_adamw_parameter_error": 7.152557373046875e-07
+    },
+    {
+      "stocks": 32,
+      "valid_fraction": 1.0,
+      "before_seconds": 5.283500500023365,
+      "after_seconds": 5.590387400006875,
+      "speedup": 0.9451045378388029,
+      "max_gradient_error": 1.1324882507324219e-06,
+      "max_adamw_parameter_error": 7.74487853050232e-06
+    }
+  ]
+}

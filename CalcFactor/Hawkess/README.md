@@ -30,3 +30,12 @@ inherit `CalcFactor.base.core.FactorBase` directly. `runtime.py` composes the
 shared L2 reader and Hawkes fit cache; `events.py` and `hawkes.py` provide the
 data and math routines. The complete report-ID mapping and formula caveats are
 in `FACTOR_MAP.md`.
+
+F01 order-flow variants use one exchange-wide order-array load per day by
+default to avoid rescanning the same parquet row groups. Set
+`HAWKESS_BATCH_SIZE=2048` to reduce peak memory, or another integer to choose a
+batch size; threaded fitting is enabled with the exchange-wide array mode.
+`HAWKESS_WORKERS` sets its worker count (default 4). For the tested F1 day,
+exchange-wide loading peaked near 14 GB.
+When Numba is installed, `hawkes.py` JIT-compiles the two-type state recursion
+and likelihood gradient; without Numba it falls back to the NumPy/Python path.

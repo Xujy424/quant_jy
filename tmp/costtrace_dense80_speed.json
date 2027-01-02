@@ -1,0 +1,19 @@
+{
+  "device": "cpu",
+  "threads": 2,
+  "hidden": 128,
+  "lookback": 40,
+  "checkpoint": true,
+  "data": "Controlled synthetic event occupancy; NN forward+backward only, excluding IO/features",
+  "cases": [
+    {
+      "stocks": 32,
+      "valid_fraction": 0.7994140386581421,
+      "before_seconds": 5.236095300002489,
+      "after_seconds": 4.516964900016319,
+      "speedup": 1.1592065503948397,
+      "max_gradient_error": 1.385807991027832e-06,
+      "max_adamw_parameter_error": 2.130027860403061e-05
+    }
+  ]
+}

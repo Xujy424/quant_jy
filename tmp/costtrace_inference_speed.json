@@ -1,0 +1,11 @@
+{
+  "device": "cpu",
+  "threads": 2,
+  "stocks": 32,
+  "lookback": 40,
+  "target_days": 20,
+  "before_seconds": 24.184366149973357,
+  "after_seconds": 3.3125614000018686,
+  "speedup": 7.3008053978892935,
+  "cached_dates": 40
+}

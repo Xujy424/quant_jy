@@ -1,5 +1,6 @@
 """Grouped order-flow Hawkes variants F1-F4 and F2 subfamilies."""
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -13,6 +14,10 @@ class OrderIntensityFactor(FactorBase):
     def __init__(self,params,*,localdata,connection=None,l2_root=None,metric="F1",side="D"):
         super().__init__(params, localdata=localdata, connection=connection)
         self.engine = HawkesEngine(localdata, l2_root=l2_root)
+        # F1-F4 only need order additions. One exchange-wide array load avoids
+        # rescanning the same unsorted parquet row groups for each stock batch.
+        if "HAWKESS_BATCH_SIZE" not in os.environ:
+            self.engine.reader.batch_size = self.axis.tick_count
         valid={"F1","F2.CROSS","F2.NET","F2.W","F2.SHARE","F2.CROSS_SUM","F3","F3.N","F4.T","F4.M"}
         if metric not in valid or side not in {"B","S","D"}: raise ValueError("invalid order-intensity metric/side")
         self.metric,self.side=metric,side
@@ -47,6 +52,29 @@ class OrderIntensityFactor(FactorBase):
         if profile:
             self.engine.reset_profile()
         out=np.full(self.axis.tick_count,np.nan,dtype=np.float32)
+        workers = max(1, int(os.getenv("HAWKESS_WORKERS", "4")))
+        if (workers > 1 and self.engine.reader.batch_size >= self.axis.tick_count
+                and self.metric not in {"F4.T", "F4.M"}):
+            load_started = perf_counter() if profile else 0.0
+            for ticker in self.axis.ticks:
+                self.engine.reader.read(asof, ticker, event_kinds=("add",))
+            if profile:
+                self.engine.timings["l2_read_and_batch_load"] += perf_counter() - load_started
+
+            def fit_one(item):
+                i, ticker = item
+                fit, stream = self.engine.fit_for(asof, ticker, params, model="add")
+                return i, self.value(fit, stream, params) if fit is not None else np.nan
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for i, value in pool.map(fit_one, enumerate(self.axis.ticks)):
+                    out[i] = value
+            if profile:
+                elapsed = perf_counter() - started
+                parts = " ".join(f"{key}={value:.2f}s" for key, value in self.engine.timings.items())
+                counts = " ".join(f"{key}={value}" for key, value in self.engine.profile_counts.items())
+                print(f"\\n[Hawkess profile {asof}] total={elapsed:.2f}s {parts} {counts}", flush=True)
+            return out
         for i,ticker in enumerate(self.axis.ticks):
             if self.metric in {"F4.T","F4.M"}:
                 b,_=self.engine.fit_for(asof,ticker,params,model="add_buy")

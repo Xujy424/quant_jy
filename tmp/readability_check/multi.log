@@ -22,6 +22,8 @@
     "layers": 1,
     "gat_layers": 1,
     "dropout": 0,
+    "costtrace_chunk_size": 512,
+    "costtrace_cache_events": true,
     "loss": "ccc",
     "loss_params": {},
     "lgb_params": {},
@@ -69,8 +71,8 @@ shared window=1/1 phase=train epoch=1 models=2 CPU_blocks_read=6
 [('mlp',) cpu valid] loading; warmup_days=0 target_days=3
 [('gru_base',) cpu valid] loading; warmup_days=0 target_days=3
 [('mlp',) cpu valid] target 1/3 date=2020-01-09 elapsed=0.0s
-[('gru_base',) cpu valid] target 1/3 date=2020-01-09 elapsed=0.0s
 [('mlp',) cpu valid] target 3/3 date=2020-01-11 elapsed=0.0s
+[('gru_base',) cpu valid] target 1/3 date=2020-01-09 elapsed=0.0s
 [('gru_base',) cpu valid] target 3/3 date=2020-01-11 elapsed=0.0s
 shared window=1/1 phase=valid epoch=1 models=2 CPU_blocks_read=3
 window=1/1 mlp epoch=1 train=1.024776 valid=0.876055

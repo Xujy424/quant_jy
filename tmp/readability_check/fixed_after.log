@@ -21,6 +21,8 @@
     "layers": 1,
     "gat_layers": 1,
     "dropout": 0,
+    "costtrace_chunk_size": 512,
+    "costtrace_cache_events": true,
     "loss": "ccc",
     "loss_params": {},
     "lgb_params": {},

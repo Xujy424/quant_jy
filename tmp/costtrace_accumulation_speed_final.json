@@ -1,0 +1,22 @@
+{
+  "device": "cpu",
+  "threads": 2,
+  "hidden": 128,
+  "lookback": 40,
+  "accumulation": 16,
+  "data": "Synthetic overlapping windows with 80% valid events; full accumulation backward, excluding IO/features",
+  "cases": [
+    {
+      "stocks": 32,
+      "before_block_seconds": 92.9644029000192,
+      "after_block_seconds": 14.557814300002065,
+      "before_day_seconds": 5.8102751812512,
+      "after_day_seconds": 0.909863393750129,
+      "speedup": 6.38587640865882,
+      "before_images": 130508,
+      "after_images": 11224,
+      "cache_mib": 5.0417938232421875
+    }
+  ],
+  "repeats": 1
+}
