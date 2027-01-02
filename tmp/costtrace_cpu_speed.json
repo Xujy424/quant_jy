@@ -1,0 +1,53 @@
+{
+  "device": "cpu",
+  "threads": 2,
+  "python": "3.13.5",
+  "torch": "2.14.0+cu126",
+  "date": "2020-05-29",
+  "full_stocks": 5490,
+  "mmap_open_seconds": 10.337243400048465,
+  "full_raw_read_seconds": 20.911572400014848,
+  "full_label_seconds": 0.058961000002454966,
+  "method": "One real date replayed 40 times from RAM; CPU FP32; hidden=128; checkpoint chunk=128. Compute benchmark only: no tradable filter (tradable_t.bin access denied).",
+  "samples": [
+    {
+      "stocks": 8,
+      "lookback": 40,
+      "minutes": 241,
+      "early_warmup_day_seconds": 0.001659,
+      "feature_day_seconds": 0.026329,
+      "inference_seconds": 0.366783,
+      "train_forward_seconds": 0.4236854999908246,
+      "backward_seconds": 1.0652781000244431,
+      "optimizer_seconds": 0.005961499991826713,
+      "rss_mib": 1076.16015625,
+      "training_day_compute_seconds": 1.5212541000070945
+    },
+    {
+      "stocks": 32,
+      "lookback": 40,
+      "minutes": 241,
+      "early_warmup_day_seconds": 0.002271,
+      "feature_day_seconds": 0.044096,
+      "inference_seconds": 1.5665,
+      "train_forward_seconds": 1.4197747999569401,
+      "backward_seconds": 4.1280532000237145,
+      "optimizer_seconds": 0.006235199980437756,
+      "rss_mib": 1222.1796875,
+      "training_day_compute_seconds": 5.598159199961092
+    },
+    {
+      "stocks": 64,
+      "lookback": 40,
+      "minutes": 241,
+      "early_warmup_day_seconds": 0.003084,
+      "feature_day_seconds": 0.070027,
+      "inference_seconds": 3.543614,
+      "train_forward_seconds": 2.987979900033679,
+      "backward_seconds": 8.471451300021727,
+      "optimizer_seconds": 0.006046900001820177,
+      "rss_mib": 1116.85546875,
+      "training_day_compute_seconds": 11.535505100057225
+    }
+  ]
+}

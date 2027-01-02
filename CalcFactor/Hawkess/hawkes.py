@@ -7,6 +7,10 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.optimize import minimize
+try:
+    from numba import njit
+except ImportError:
+    njit = None
 
 
 @dataclass(frozen=True)
@@ -21,6 +25,66 @@ class HawkesFit:
     @property
     def decay_time(self):
         return 1.0 / self.beta
+
+
+if njit is not None:
+    @njit
+    def _states_numba(times, kinds, dimension, beta):
+        states = np.zeros((len(times), dimension), dtype=np.float64)
+        state = np.zeros(dimension, dtype=np.float64)
+        previous = 0.0
+        for i in range(len(times)):
+            ti = times[i]
+            decay = np.exp(-beta * (ti - previous))
+            for source in range(dimension):
+                state[source] *= decay
+                states[i, source] = state[source]
+            state[kinds[i]] += 1.0
+            previous = ti
+        return states
+
+    @njit
+    def _objective_gradient_2d(x, states, kinds, beta, end, source_integral, stability):
+        mu0, mu1 = np.exp(x[0]), np.exp(x[1])
+        a00, a01, a10, a11 = x[2], x[3], x[4], x[5]
+        gap = np.sqrt(max(((a00 - a11) / 2) ** 2 + a01 * a10, 0.0))
+        radius = (a00 + a11) / 2 + gap
+        gradient = np.zeros(6, dtype=np.float64)
+        if radius >= stability:
+            delta = radius - stability + 1e-4
+            if gap > 1e-12:
+                gradient[2] = 2e5 * delta * (.5 + (a00 - a11) / (4 * gap))
+                gradient[3] = 2e5 * delta * a10 / (2 * gap)
+                gradient[4] = 2e5 * delta * a01 / (2 * gap)
+                gradient[5] = 2e5 * delta * (.5 - (a00 - a11) / (4 * gap))
+            else:
+                gradient[2] = gradient[5] = 1e5 * delta
+            return 1e6 + 1e5 * delta ** 2, gradient
+
+        gmu0, gmu1 = mu0 * end, mu1 * end
+        ga00, ga01 = source_integral[0], source_integral[1]
+        ga10, ga11 = source_integral[0], source_integral[1]
+        loss = (mu0 + mu1) * end + (a00 + a10) * source_integral[0] + (a01 + a11) * source_integral[1]
+        for i in range(len(kinds)):
+            if kinds[i] == 0:
+                intensity = mu0 + beta * (a00 * states[i, 0] + a01 * states[i, 1])
+            else:
+                intensity = mu1 + beta * (a10 * states[i, 0] + a11 * states[i, 1])
+            if intensity <= 0 or not np.isfinite(intensity):
+                return 1e100, gradient
+            inv = 1.0 / intensity
+            loss -= np.log(intensity)
+            if kinds[i] == 0:
+                gmu0 -= mu0 * inv
+                ga00 -= beta * states[i, 0] * inv
+                ga01 -= beta * states[i, 1] * inv
+            else:
+                gmu1 -= mu1 * inv
+                ga10 -= beta * states[i, 0] * inv
+                ga11 -= beta * states[i, 1] * inv
+        gradient[0], gradient[1] = gmu0, gmu1
+        gradient[2], gradient[3], gradient[4], gradient[5] = ga00, ga01, ga10, ga11
+        return loss, gradient
 
 
 def _spectral_radius(matrix):
@@ -62,14 +126,17 @@ def fit_hawkes(times, kinds, dimension, *, duration=None, beta_grid=(.02, .05, .
         # The event-history recursion depends on beta, but not on optimizer
         # parameters. Build it once per beta instead of replaying every event
         # for each L-BFGS objective evaluation.
-        states = np.empty((len(t), d), dtype=np.float64)
-        state = np.zeros(d, dtype=np.float64)
-        previous = 0.0
-        for i, (ti, ki) in enumerate(zip(t, k)):
-            state *= np.exp(-beta * (ti - previous))
-            states[i] = state
-            state[ki] += 1.0
-            previous = ti
+        if njit is not None:
+            states = _states_numba(t, k, d, beta)
+        else:
+            states = np.empty((len(t), d), dtype=np.float64)
+            state = np.zeros(d, dtype=np.float64)
+            previous = 0.0
+            for i, (ti, ki) in enumerate(zip(t, k)):
+                state *= np.exp(-beta * (ti - previous))
+                states[i] = state
+                state[ki] += 1.0
+                previous = ti
         end_basis = -np.expm1(-beta * np.maximum(end - t, 0.0))
         source_integral = np.bincount(k, weights=end_basis, minlength=d)
 
@@ -77,6 +144,9 @@ def fit_hawkes(times, kinds, dimension, *, duration=None, beta_grid=(.02, .05, .
             return np.exp(x[:d]), x[d:].reshape(d, d)
 
         def objective_and_gradient(x):
+            if d == 2 and njit is not None:
+                return _objective_gradient_2d(x, states, k, beta, end,
+                                              source_integral, stability)
             mu, a = unpack(x)
             if d == 2:
                 gap = np.sqrt(max(((a[0, 0] - a[1, 1]) / 2) ** 2

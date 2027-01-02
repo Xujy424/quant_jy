@@ -28,6 +28,7 @@ import json
 import random
 from dataclasses import asdict
 from pathlib import Path
+from time import perf_counter
 import numpy as np
 import pandas as pd
 import torch
@@ -64,6 +65,30 @@ def forward(model, x, cfg, device):
 
 def prediction(output):
     return output['pred'] if isinstance(output, dict) else output
+
+
+def phase_batches(loader, label):
+    """Report history replay separately from target batches, including IO waits."""
+    start = last = perf_counter()
+    warm = count = 0
+    total_warm = int(loader.indices[0]) if getattr(loader.data, 'sequential', False) else 0
+    print(f'[{label}] loading; warmup_days={total_warm} target_days={len(loader)}', flush=True)
+    for batch in loader:
+        yield batch
+        now = perf_counter()
+        is_warm = batch['x'].get('_warmup', False)
+        if is_warm:
+            warm += 1
+            if warm == 1 or warm == total_warm or now-last >= 30:
+                day = loader.data.dates[batch['date_idx']]
+                print(f'[{label}] warmup {warm}/{total_warm} date={day} elapsed={now-start:.1f}s', flush=True)
+                last = now
+        else:
+            count += 1
+            if count == 1 or count == len(loader) or count % 250 == 0 or now-last >= 30:
+                day = loader.data.dates[batch['date_idx']]
+                print(f'[{label}] target {count}/{len(loader)} date={day} elapsed={now-start:.1f}s', flush=True)
+                last = now
 
 
 def batch_loss(model, batch, cfg, device, generator=None):
@@ -112,12 +137,11 @@ def train_epoch(model, loader, optimizer, scaler, cfg, device, progress_label=No
         scaler.update()
         optimizer.zero_grad(set_to_none=True)
 
-    i = 0
-    for b in loader:
+    label = progress_label or f'{cfg.models} {device} train'
+    for b in phase_batches(loader, label):
         if b['x'].get('_warmup', False):
             batch_loss(model, b, cfg, device)
             continue
-        i += 1
         loss = batch_loss(model, b, cfg, device)
         if loss is not None:
             scaler.scale(loss/cfg.accum).backward()
@@ -126,10 +150,6 @@ def train_epoch(model, loader, optimizer, scaler, cfg, device, progress_label=No
             if pending == cfg.accum:
                 step(pending)
                 pending = 0
-        # 并行时标明模型、设备和 epoch，每 250 天更新一次，避免重复刷屏。
-        if i % 250 == 0 or i == len(loader):
-            label = progress_label or f'{cfg.models} {device}'
-            print(f'[{label}] train {i}/{len(loader)} ({i/len(loader):.0%})', flush=True)
     if pending:
         step(pending)
     return mean_loss(losses)
@@ -140,7 +160,7 @@ def valid_loss(model, loader, cfg, device):
     model.eval()
     losses = []
     generator = torch.Generator()
-    for b in loader:
+    for b in phase_batches(loader, f'{cfg.models} {device} valid'):
         # 固定每日随机采样，验证损失可跨 epoch 比较。
         generator.manual_seed(cfg.seed + b['date_idx'])
         loss = batch_loss(model, b, cfg, device, generator)
@@ -206,7 +226,7 @@ def predict(model, loader, cfg, device):
     """仅预测 Alpha，不使用未来标签，不计算评价指标。"""
     model.eval()
     dates, alpha = [], []
-    for b in loader:
+    for b in phase_batches(loader, f'{cfg.models} {device} predict'):
         if b['x'].get('_warmup', False):
             forward(model, b['x'], cfg, device)
             continue

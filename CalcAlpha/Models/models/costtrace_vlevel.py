@@ -276,11 +276,11 @@ class CostTraceFeatureStream:
         total_volume = obs_volume.sum(1)
         valid_frac = minute_valid.float().mean(1)
 
-        if self.volume_count:
-            baseline = self.volume_history[:self.volume_count].nanmedian(dim=0).values.T.contiguous()
-        else:
-            baseline = torch.zeros_like(minute_price)
         if make_events:
+            if self.volume_count:
+                baseline = self.volume_history[:self.volume_count].nanmedian(dim=0).values.T.contiguous()
+            else:
+                baseline = torch.zeros_like(minute_price)
             event_map,event_meta,event_valid,event_path = self._events(minute_price,minute_volume,baseline,close)
         else:
             event_map = torch.zeros(n,self.cfg.max_events,2,self.cfg.event_bins,self.width,
@@ -324,6 +324,14 @@ class CostTraceFeatureStream:
         scale = total.clamp_min(1e-8)
         self.known = self.known/scale[:,None]
         self.initial,self.unpriced,self.unobserved = self.initial/scale,self.unpriced/scale,self.unobserved/scale
+
+        # Earlier than the model's lookback: only recursive state is needed.
+        # The final lookback days populate the rings before the first prediction.
+        if not make_output and not make_events:
+            self.observed_days += observed.float()
+            self.complete_days += (observed & (valid_frac >= .99)).float()
+            self._advance_day(close,minute_volume,minute_valid)
+            return {}
 
         narrow,left_spill,right_spill = self._project_known()
         day_dist = self._scatter_distribution(vwap,obs_volume,close,self.chip_grid,self.cfg.chip_limit)
@@ -401,14 +409,17 @@ class CostTraceFeatureStream:
                "event_path":self.ring_event_path[order].transpose(0,1).contiguous(),
                "event_meta":aligned_meta.transpose(0,1).contiguous(),
                "event_valid":self.ring_event_valid[order].transpose(0,1).contiguous()}
+        self._advance_day(close,minute_volume,minute_valid)
+        return x
+
+    def _advance_day(self, close, minute_volume, minute_valid):
         self.previous_close=close.clone()
         self.volume_history[self.volume_pos]=torch.where(
             minute_valid.T, minute_volume.T, torch.nan)
         self.volume_pos=(self.volume_pos+1)%20
         self.volume_count=min(20,self.volume_count+1)
-        self.ring_pos=(slot+1)%self.cfg.lookback
+        self.ring_pos=(self.ring_pos+1)%self.cfg.lookback
         self.days+=1
-        return x
 
 
 class CostTraceVLevel(nn.Module):
